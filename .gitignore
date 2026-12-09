@@ -1,0 +1,27 @@
+# Binaires et dossiers de compilation
+build/
+*.dll
+*.so
+*.dylib
+*.exe
+*.o
+*.obj
+*.a
+*.lib
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Fichiers de test temporaires
+*.echo6
+test_*.bin
+
+# Editeurs / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

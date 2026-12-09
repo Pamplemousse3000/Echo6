@@ -1,0 +1,147 @@
+# ECHO 6 — High-Speed 512-bit ARX Authenticated Encryption Engine
+
+**ECHO 6** is a zero-dependency, high-performance authenticated encryption library written in pure C with **AVX2 SIMD vectorization**, paired with a **Zero-Copy Python FFI wrapper** and designed for cross-language portability.
+
+Built around a **512-bit ARX (Add-Rotate-Xor) state matrix** inspired by the Salsa20/ChaCha20 family, ECHO 6 combines raw multi-gigabyte throughput with strict defensive engineering: constant-time verification, anti-timing-oracle decryption, per-chunk streaming file authentication, and explicit RAM zeroization.
+
+> **Open Call for Security Research & Feedback:** Everyone is warmly encouraged to inspect the source code, test the implementation, hunt for potential cryptographic or memory vulnerabilities, and open Issues or Pull Requests. Any feedback, benchmark, or security review is welcome to help improve ECHO 6 and pave the way for future iterations (ECHO 7+).
+
+> **Security Disclaimer:** ECHO 6 is an experimental cryptographic engineering and research project. While it implements modern defensive primitives (Encrypt-then-MAC, constant-time comparisons, CSPRNG nonces/salts, and memory wiping), its custom core constants and framing have not undergone formal multi-year public cryptanalysis. For regulated or mission-critical production workloads, prefer standardized algorithms such as **AES-256-GCM** or **ChaCha20-Poly1305** via `libsodium` or OpenSSL.
+
+---
+
+
+## Key Features
+
+* **512-bit ARX Core (`echo6.c`)**: 4×4 matrix of 32-bit words, 20 rounds (10 column rounds + 10 diagonal rounds), feed-forward state addition, and domain-separated `"ECHO-512-V2-CORE"` initialization constants.
+* **AVX2 8-Block Parallel Pipeline**: Processes 512 bytes per loop iteration using 256-bit SIMD registers, with automatic scalar fallback for ARM/non-AVX2 targets.
+* **Full AEAD Security (`echo6_aead.c`)**:
+  * **Encrypt-then-MAC** using standalone SHA-256 and HMAC-SHA256.
+  * **Key Separation**: 512-bit master key split into independent 256-bit encryption and 256-bit authentication keys.
+  * **Anti-Oracle Design**: Full ciphertext decryption precedes constant-time tag comparison (`echo6_ct_memcmp`), wiping output buffers immediately on authentication failure.
+  * **Session API**: Derive the master key once (`echo6_derive_key`) and encrypt/decrypt high-frequency packets without repeating PBKDF2 overhead.
+* **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts multi-gigabyte files using ~2 MB of RAM via 1 MB chunks, each authenticated with its chunk index and `is_final` flag to block truncation or block-reordering attacks.
+* **Zero-Dependency Python Wrapper (`bindings/python/echo6.py`)**: Direct `ctypes` Zero-Copy interface with explicit key wiping (`wipe_key`).
+
+---
+
+## Benchmarks
+
+Measured on a single CPU core (Windows x86_64, `gcc -O3 -march=native`):
+
+| Operation | Throughput / Rate | Latency |
+| :--- | :--- | :--- |
+| **Raw Keystream (C AVX2)** | **2,725.21 MB/s (2.66 GB/s)** | 0.35 ns / byte |
+| **Raw Keystream (C Scalar)** | **539.32 MB/s (0.53 GB/s)** | 1.77 ns / byte |
+| **Session AEAD (Python Zero-Copy, 100 MB)** | **289.9 MB/s** | ~3.4 ns / byte |
+| **High-Frequency Packet Rate (Python Session)** | **~250,000 msgs/sec** | ~4.0 µs / msg |
+| **Disk Streaming AEAD (`echo6_file.c`)** | **~72.6 MB/s** | Includes PBKDF2-200k + Disk I/O |
+
+---
+
+## Project Structure
+
+```text
+Echo6/
+├── core/
+│   ├── include/
+│   │   ├── echo6.h          # 512-bit ARX stream core API
+│   │   ├── echo6_aead.h     # SHA-256, HMAC, PBKDF2, Password & Session AEAD
+│   │   └── echo6_file.h     # Chunked streaming file encryption API
+│   └── src/
+│       ├── echo6.c
+│       ├── echo6_aead.c
+│       └── echo6_file.c
+├── bindings/
+│   ├── __init__.py
+│   └── python/
+│       ├── __init__.py
+│       └── echo6.py         # Zero-copy ctypes wrapper
+├── tests/
+│   ├── c/
+│   │   ├── test_kat.c       # Known Answer Tests (KAT)
+│   │   ├── bench_echo6.c    # 1 GB raw throughput benchmark
+│   │   └── audit_echo6.c    # Canary bounds, AVX2 parity, RNG & timing audit
+│   └── python/
+│       ├── test_python.py   # Password AEAD & tamper tests
+│       ├── test_session.py  # Session key derivation & high-rate benchmark
+│       └── test_file.py     # Streaming file & truncation protection tests
+├── build.ps1                # Windows build script (MinGW-w64 GCC)
+├── Makefile                 # Linux / macOS build script
+├── LICENSE                  # MIT License
+└── README.md
+```
+
+---
+
+
+## Build & Run
+
+### Windows (PowerShell + MinGW-w64 GCC)
+```powershell
+.\build.ps1
+
+# Run C security audit and Known Answer Tests
+.\build\test_kat.exe
+.\build\audit_echo6.exe
+
+# Run Python integration & session benchmarks
+python tests/python/test_python.py
+python tests/python/test_session.py
+python tests/python/test_file.py
+```
+
+### Linux / macOS
+```bash
+make test
+```
+
+---
+
+## Python Quickstart
+
+```python
+from bindings.python.echo6 import Echo6
+
+engine = Echo6()
+password = "MyStrongMasterPassword_2026!"
+
+# 1. One-shot password encryption
+ciphertext = engine.encrypt("Top secret payload", password)
+plaintext = engine.decrypt(ciphertext, password)
+
+# 2. High-speed session mode (derive key once)
+master_key, salt = engine.derive_key(password)
+try:
+    packet = engine.encrypt_with_key(b"Real-time message", master_key)
+    recovered = engine.decrypt_with_key(packet, master_key)
+finally:
+    engine.wipe_key(master_key)
+
+# 3. Streaming large files
+engine.encrypt_file("archive.zip", "archive.zip.echo6", password)
+engine.decrypt_file("archive.zip.echo6", "archive_restored.zip", password)
+```
+
+---
+
+## Known Answer Tests (KAT)
+
+Official 512-bit (64-byte) reference outputs for `echo6_block`:
+
+* **KAT 1** (`key = 0x00*32`, `counter = 0`, `nonce = 0x00*8`):
+  `1ad68f269db195d89dc09326ad59923d75ea068360533889fbf6126456409568530d1b18161bd14c6396a96400e99bc79d3f4e955f74b2c17d64eb16576212d7`
+* **KAT 2** (`key = 0x00*32`, `counter = 1`, `nonce = 0x00*8`):
+  `b334dc0291ec929eb3de79c0cb5538344cd86068cc38232edac577a31be60548c608c3461056f9f944062ae85f16fcd8af4f35eef2809add30649359ced48b75`
+* **KAT 3** (`key = LE32(1..8)`, `counter = 1`, `nonce = 0x0807060504030201`):
+  `1f0830430d73fa8948383247d61fcf59ecdba4eff1ff49c69736d6cf48053dc66f52db1b17130c4f7d0a0a2e45a7590a00ae389e2c9e73d59f8e1e71e21303ee`
+
+---
+
+## Language Bindings Roadmap
+
+* [x] **C99 / C11 Core (`libecho6`)** — Native AVX2 engine & streaming
+* [x] **Python (`ctypes` Zero-Copy)** — Scripting & backend integration
+* [ ] **C++ (RAII Wrapper)** — Native zero-overhead desktop & embedded integration
+* [ ] **Rust (Safe FFI Crate)** — Systems programming & memory-safe bindings
+* [ ] **Go (`cgo`) / C# (`P/Invoke`)** — Cloud services & Windows ecosystem
