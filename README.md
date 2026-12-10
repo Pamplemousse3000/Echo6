@@ -22,6 +22,7 @@ Built around a **512-bit ARX (Add-Rotate-Xor) state matrix** inspired by the Sal
   * **Session API**: Derive the master key once (`echo6_derive_key`) and encrypt/decrypt high-frequency packets without repeating PBKDF2 overhead.
 * **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts multi-gigabyte files using ~2 MB of RAM via 1 MB chunks, each authenticated with its chunk index and `is_final` flag to block truncation or block-reordering attacks.
 * **Zero-Dependency Python Wrapper (`bindings/python/echo6.py`)**: Direct `ctypes` Zero-Copy interface with explicit key wiping (`wipe_key`).
+* **Post-Quantum LWE Key Encapsulation (`echo6_pq.c`)**: Zero-dependency matrix Learning With Errors (640×640, $q = 2^{16}$) key exchange accelerated by ECHO 6 AVX2 matrix expansion, featuring constant-time **Fujisaki-Okamoto CCA2 implicit rejection** to establish 512-bit session keys without ever transmitting a password.
 
 ---
 
@@ -36,6 +37,9 @@ Measured on a single CPU core (Windows x86_64, `gcc -O3 -march=native`):
 | **Session AEAD (Python Zero-Copy, 100 MB)** | **289.9 MB/s** | ~3.4 ns / byte |
 | **High-Frequency Packet Rate (Python Session)** | **~250,000 msgs/sec** | ~4.0 µs / msg |
 | **Disk Streaming AEAD (`echo6_file.c`)** | **~72.6 MB/s** | Includes PBKDF2-200k + Disk I/O |
+| **Post-Quantum Keypair Gen (`echo6_pq`)** | **~670 keypairs/sec** | **1.49 ms** |
+| **Post-Quantum Encapsulation (`echo6_pq`)** | **~1,230 encaps/sec** | **0.81 ms** |
+| **Post-Quantum Decapsulation (`echo6_pq`)** | **~1,750 decaps/sec** | **0.57 ms** |
 
 ---
 
@@ -47,16 +51,18 @@ Echo6/
 │   ├── include/
 │   │   ├── echo6.h          # 512-bit ARX stream core API
 │   │   ├── echo6_aead.h     # SHA-256, HMAC, PBKDF2, Password & Session AEAD
-│   │   └── echo6_file.h     # Chunked streaming file encryption API
+│   │   ├── echo6_file.h     # Chunked streaming file encryption API
+│   │   └── echo6_pq.h       # Post-Quantum LWE Key Encapsulation (CCA2) API
 │   └── src/
 │       ├── echo6.c
 │       ├── echo6_aead.c
-│       └── echo6_file.c
+│       ├── echo6_file.c
+│       └── echo6_pq.c
 ├── bindings/
 │   ├── __init__.py
 │   └── python/
 │       ├── __init__.py
-│       └── echo6.py         # Zero-copy ctypes wrapper
+│       └── echo6.py         # Zero-copy ctypes wrapper + PQ KEM
 ├── tests/
 │   ├── c/
 │   │   ├── test_kat.c       # Known Answer Tests (KAT)
@@ -65,10 +71,11 @@ Echo6/
 │   └── python/
 │       ├── test_python.py   # Password AEAD & tamper tests
 │       ├── test_session.py  # Session key derivation & high-rate benchmark
-│       └── test_file.py     # Streaming file & truncation protection tests
+│       ├── test_file.py     # Streaming file & anti-overwrite tests
+│       └── test_pq.py       # Post-Quantum key exchange & CCA2 rejection tests
 ├── build.ps1                # Windows build script (MinGW-w64 GCC)
 ├── Makefile                 # Linux / macOS build script
-├── LICENSE                  # MIT License
+├── LICENSE                  # Dual License (GNU AGPLv3 + Commercial)
 └── README.md
 ```
 
@@ -121,6 +128,19 @@ finally:
 # 3. Streaming large files
 engine.encrypt_file("archive.zip", "archive.zip.echo6", password)
 engine.decrypt_file("archive.zip.echo6", "archive_restored.zip", password)
+
+# 4. Post-Quantum Key Exchange (establish a 512-bit shared key without sending a password)
+alice_pk, alice_sk = engine.pq_keypair()
+pq_capsule, bob_key = engine.pq_encapsulate(alice_pk)
+alice_key = engine.pq_decapsulate(alice_sk, pq_capsule)
+
+try:
+    msg_ct = engine.encrypt_with_key(b"Post-quantum authenticated message", bob_key)
+    msg_pt = engine.decrypt_with_key(msg_ct, alice_key)
+finally:
+    engine.wipe_key(alice_sk)
+    engine.wipe_key(alice_key)
+    engine.wipe_key(bob_key)
 ```
 
 ---
