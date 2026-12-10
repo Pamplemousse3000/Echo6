@@ -21,7 +21,7 @@ Built around a **512-bit ARX (Add-Rotate-Xor) state matrix** inspired by the Sal
   * **Key Separation**: 512-bit master key split into independent 256-bit encryption and 256-bit authentication keys.
   * **Anti-Oracle Design**: Full ciphertext decryption precedes constant-time tag comparison (`echo6_ct_memcmp`), wiping output buffers immediately on authentication failure.
   * **Session API**: Derive the master key once (`echo6_derive_key`) and encrypt/decrypt high-frequency packets without repeating PBKDF2 overhead.
-* **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts multi-gigabyte files using ~2 MB of RAM via 1 MB chunks, each authenticated with its chunk index and `is_final` flag to block truncation or block-reordering attacks.
+* **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts multi-gigabyte files using ~2 MB of RAM via 1 MB chunks, supporting both password-derived keys (`echo6_encrypt_file`) and direct 512-bit Post-Quantum / session keys (`echo6_encrypt_file_key`), with per-chunk HMAC-SHA256 authentication and OS-level same-file overwrite protection.
 * **Zero-Dependency Python Wrapper (`bindings/python/echo6.py`)**: Direct `ctypes` Zero-Copy interface with explicit key wiping (`wipe_key`).
 * **Post-Quantum LWE Key Encapsulation (`echo6_pq.c`)**: Zero-dependency matrix Learning With Errors (640×640, $q = 2^{16}$) key exchange accelerated by ECHO 6 AVX2 matrix expansion, featuring constant-time **Fujisaki-Okamoto CCA2 implicit rejection** to establish 512-bit session keys without ever transmitting a password.
 
@@ -134,7 +134,7 @@ finally:
 engine.encrypt_file("archive.zip", "archive.zip.echo6", password)
 engine.decrypt_file("archive.zip.echo6", "archive_restored.zip", password)
 
-# 4. Post-Quantum Key Exchange (establish a 512-bit shared key without sending a password)
+# 4. Post-Quantum Key Exchange (messages + multi-GB files without sending a password)
 alice_pk, alice_sk = engine.pq_keypair()
 pq_capsule, bob_key = engine.pq_encapsulate(alice_pk)
 alice_key = engine.pq_decapsulate(alice_sk, pq_capsule)
@@ -142,6 +142,9 @@ alice_key = engine.pq_decapsulate(alice_sk, pq_capsule)
 try:
     msg_ct = engine.encrypt_with_key(b"Post-quantum authenticated message", bob_key)
     msg_pt = engine.decrypt_with_key(msg_ct, alice_key)
+
+    engine.encrypt_file_with_key("secret_video.mp4", "secret_video.mp4.echo6", bob_key)
+    engine.decrypt_file_with_key("secret_video.mp4.echo6", "restored_video.mp4", alice_key)
 finally:
     engine.wipe_key(alice_sk)
     engine.wipe_key(alice_key)

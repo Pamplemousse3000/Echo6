@@ -127,6 +127,21 @@ class Echo6:
             ctypes.POINTER(ctypes.c_uint8),
         ]
         self._lib.echo6_pq_decaps.restype = ctypes.c_int
+        
+                # Key-based file streaming (512-bit master key / Post-Quantum KEM)
+        self._lib.echo6_encrypt_file_key.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ]
+        self._lib.echo6_encrypt_file_key.restype = ctypes.c_int
+
+        self._lib.echo6_decrypt_file_key.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ]
+        self._lib.echo6_decrypt_file_key.restype = ctypes.c_int
 
 
     def encrypt(self, data: bytes | str, password: str, iterations: int = ECHO6_DEFAULT_ITERS) -> bytes:
@@ -326,3 +341,22 @@ class Echo6:
             self._raise_for_code(res)
         return master_key
 
+    def encrypt_file_with_key(self, input_path: str | Path, output_path: str | Path, master_key: ctypes.Array) -> None:
+        """Encrypts a file via 1 MB streaming chunks using a 512-bit master key (e.g., from PQ KEM)."""
+        res = self._lib.echo6_encrypt_file_key(
+            master_key,
+            str(input_path).encode("utf-8"),
+            str(output_path).encode("utf-8"),
+        )
+        if res != ECHO6_OK:
+            self._raise_for_code(res)
+
+    def decrypt_file_with_key(self, input_path: str | Path, output_path: str | Path, master_key: ctypes.Array) -> None:
+        """Decrypts and verifies a key-encrypted file via 1 MB streaming chunks."""
+        res = self._lib.echo6_decrypt_file_key(
+            master_key,
+            str(input_path).encode("utf-8"),
+            str(output_path).encode("utf-8"),
+        )
+        if res != ECHO6_OK:
+            self._raise_for_code(res)

@@ -30,6 +30,26 @@ ECHO6_API int echo6_decrypt_file(
     const char *output_path
 );
 
+/**
+ * Encrypts a file using a pre-derived 64-byte (512-bit) master key (e.g., from PQ KEM or session).
+ * Uses 1 MB streaming chunks with per-chunk HMAC-SHA256 authentication and anti-truncation.
+ */
+ECHO6_API int echo6_encrypt_file_key(
+    const uint8_t master_key[ECHO6_MASTER_KEY_SIZE],
+    const char *input_path,
+    const char *output_path
+);
+
+/**
+ * Decrypts and verifies a file encrypted with `echo6_encrypt_file_key`.
+ * Deletes the partial output file immediately if any chunk fails authentication.
+ */
+ECHO6_API int echo6_decrypt_file_key(
+    const uint8_t master_key[ECHO6_MASTER_KEY_SIZE],
+    const char *input_path,
+    const char *output_path
+);
+
 #ifdef __cplusplus
 }
 #endif

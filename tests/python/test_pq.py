@@ -44,6 +44,21 @@ try:
 except Echo6Error as e:
     print(f"[OK] Tampered capsule implicitly rejected: {e}")
 
+# 6. End-to-End Post-Quantum File Streaming (Bob -> Alice without password)
+pq_src = Path("pq_test_src.bin")
+pq_enc = Path("pq_test_src.bin.echo6")
+pq_dec = Path("pq_test_dec.bin")
+
+pq_src.write_bytes(b"Post-Quantum 512-bit Key File Streaming Payload! " * 50000)  # ~2.4 MB
+engine.encrypt_file_with_key(pq_src, pq_enc, bob_master_key)
+engine.decrypt_file_with_key(pq_enc, pq_dec, alice_master_key)
+assert pq_src.read_bytes() == pq_dec.read_bytes()
+print("[OK] 6. Post-Quantum streaming file transfer verified between Bob and Alice!")
+
+for f in (pq_src, pq_enc, pq_dec):
+    if f.exists():
+        f.unlink()
+
 # Clean up sensitive keys from RAM
 engine.wipe_key(alice_sk)
 engine.wipe_key(alice_master_key)

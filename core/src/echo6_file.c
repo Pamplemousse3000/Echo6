@@ -331,3 +331,223 @@ ECHO6_API int echo6_decrypt_file(
 
     return status;
 }
+
+#define ECHO6_FILE_KEY_MAGIC "ECHO6FK\x01"
+
+ECHO6_API int echo6_encrypt_file_key(
+    const uint8_t master_key[ECHO6_MASTER_KEY_SIZE],
+    const char *input_path,
+    const char *output_path
+) {
+    if (!master_key || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
+    if (is_same_physical_file(input_path, output_path)) return ECHO6_ERR_INVALID_ARG;
+
+    uint8_t base_nonce[ECHO6_NONCE_SIZE];
+    if (file_random_bytes(base_nonce, sizeof(base_nonce)) != 0) {
+        return ECHO6_ERR_RNG_FAILED;
+    }
+
+    FILE *fin = fopen(input_path, "rb");
+    if (!fin) return ECHO6_ERR_IO_FAILED;
+
+    FILE *fout = fopen(output_path, "wb");
+    if (!fout) {
+        fclose(fin);
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    /* 34-byte header matching ECHO6_HEADER_SIZE: magic (8B) || zeroed KDF field (18B) || nonce (8B) */
+    uint8_t header[ECHO6_HEADER_SIZE] = {0};
+    memcpy(header, ECHO6_FILE_KEY_MAGIC, 8);
+    memcpy(header + 26, base_nonce, ECHO6_NONCE_SIZE);
+
+    if (fwrite(header, 1, sizeof(header), fout) != sizeof(header)) {
+        fclose(fin);
+        fclose(fout);
+        remove(output_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    const uint8_t *enc_key = master_key;
+    const uint8_t *mac_key = master_key + 32;
+
+    uint8_t *in_buf  = (uint8_t *)malloc(ECHO6_FILE_CHUNK_SIZE);
+    uint8_t *out_buf = (uint8_t *)malloc(ECHO6_FILE_CHUNK_SIZE);
+    uint8_t *mac_buf = (uint8_t *)malloc(ECHO6_HEADER_SIZE + 13 + ECHO6_FILE_CHUNK_SIZE);
+    if (!in_buf || !out_buf || !mac_buf) {
+        free(in_buf); free(out_buf); free(mac_buf);
+        fclose(fin); fclose(fout);
+        remove(output_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    uint64_t chunk_idx = 0;
+    const uint64_t blocks_per_chunk = ECHO6_FILE_CHUNK_SIZE / 64;
+    int status = ECHO6_OK;
+
+    while (1) {
+        size_t n = fread(in_buf, 1, ECHO6_FILE_CHUNK_SIZE, fin);
+        int is_eof = feof(fin);
+        if (ferror(fin)) { status = ECHO6_ERR_IO_FAILED; break; }
+
+        uint8_t is_final = 0;
+        if (is_eof || n < ECHO6_FILE_CHUNK_SIZE) {
+            is_final = 1;
+        } else {
+            int next_c = fgetc(fin);
+            if (next_c == EOF) {
+                is_final = 1;
+            } else {
+                ungetc(next_c, fin);
+            }
+        }
+
+        if (n > 0) {
+            uint64_t counter = 1 + (chunk_idx * blocks_per_chunk);
+            echo6_xor_stream(enc_key, counter, base_nonce, in_buf, out_buf, n);
+        }
+
+        uint8_t tag[ECHO6_TAG_SIZE];
+        compute_chunk_tag(mac_key, header, chunk_idx, is_final, out_buf, (uint32_t)n, mac_buf, tag);
+
+        uint8_t meta[5];
+        store32_le_f(meta, (uint32_t)n);
+        meta[4] = is_final;
+
+        if (fwrite(meta, 1, 5, fout) != 5 ||
+            (n > 0 && fwrite(out_buf, 1, n, fout) != n) ||
+            fwrite(tag, 1, ECHO6_TAG_SIZE, fout) != ECHO6_TAG_SIZE) {
+            status = ECHO6_ERR_IO_FAILED;
+            break;
+        }
+
+        chunk_idx++;
+        if (is_final) break;
+    }
+
+    echo6_wipe(in_buf, ECHO6_FILE_CHUNK_SIZE);
+    echo6_wipe(out_buf, ECHO6_FILE_CHUNK_SIZE);
+    echo6_wipe(mac_buf, ECHO6_HEADER_SIZE + 13 + ECHO6_FILE_CHUNK_SIZE);
+    free(in_buf);
+    free(out_buf);
+    free(mac_buf);
+    fclose(fin);
+    fclose(fout);
+
+    if (status != ECHO6_OK) remove(output_path);
+    return status;
+}
+
+ECHO6_API int echo6_decrypt_file_key(
+    const uint8_t master_key[ECHO6_MASTER_KEY_SIZE],
+    const char *input_path,
+    const char *output_path
+) {
+    if (!master_key || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
+    if (is_same_physical_file(input_path, output_path)) return ECHO6_ERR_INVALID_ARG;
+
+    FILE *fin = fopen(input_path, "rb");
+    if (!fin) return ECHO6_ERR_IO_FAILED;
+
+    uint8_t header[ECHO6_HEADER_SIZE];
+    if (fread(header, 1, sizeof(header), fin) != sizeof(header) ||
+        memcmp(header, ECHO6_FILE_KEY_MAGIC, 8) != 0) {
+        fclose(fin);
+        return ECHO6_ERR_BAD_FORMAT;
+    }
+
+    const uint8_t *base_nonce = header + 26;
+    const uint8_t *enc_key    = master_key;
+    const uint8_t *mac_key    = master_key + 32;
+
+    FILE *fout = fopen(output_path, "wb");
+    if (!fout) {
+        fclose(fin);
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    uint8_t *in_buf  = (uint8_t *)malloc(ECHO6_FILE_CHUNK_SIZE);
+    uint8_t *out_buf = (uint8_t *)malloc(ECHO6_FILE_CHUNK_SIZE);
+    uint8_t *mac_buf = (uint8_t *)malloc(ECHO6_HEADER_SIZE + 13 + ECHO6_FILE_CHUNK_SIZE);
+    if (!in_buf || !out_buf || !mac_buf) {
+        free(in_buf); free(out_buf); free(mac_buf);
+        fclose(fin); fclose(fout);
+        remove(output_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    uint64_t chunk_idx = 0;
+    const uint64_t blocks_per_chunk = ECHO6_FILE_CHUNK_SIZE / 64;
+    int status = ECHO6_OK;
+    int saw_final = 0;
+
+    while (1) {
+        uint8_t meta[5];
+        size_t m = fread(meta, 1, 5, fin);
+        if (m == 0 && feof(fin)) break;
+        if (m != 5) { status = ECHO6_ERR_BAD_FORMAT; break; }
+
+        uint32_t chunk_len = load32_le_f(meta);
+        uint8_t is_final = meta[4];
+
+        if (chunk_len > ECHO6_FILE_CHUNK_SIZE || (is_final != 0 && is_final != 1)) {
+            status = ECHO6_ERR_BAD_FORMAT;
+            break;
+        }
+
+        if (chunk_len > 0 && fread(in_buf, 1, chunk_len, fin) != chunk_len) {
+            status = ECHO6_ERR_BAD_FORMAT;
+            break;
+        }
+
+        uint8_t received_tag[ECHO6_TAG_SIZE];
+        if (fread(received_tag, 1, ECHO6_TAG_SIZE, fin) != ECHO6_TAG_SIZE) {
+            status = ECHO6_ERR_BAD_FORMAT;
+            break;
+        }
+
+        uint8_t expected_tag[ECHO6_TAG_SIZE];
+        compute_chunk_tag(mac_key, header, chunk_idx, is_final, in_buf, chunk_len, mac_buf, expected_tag);
+
+        if (chunk_len > 0) {
+            uint64_t counter = 1 + (chunk_idx * blocks_per_chunk);
+            echo6_xor_stream(enc_key, counter, base_nonce, in_buf, out_buf, chunk_len);
+        }
+
+        int auth_ok = (echo6_ct_memcmp(received_tag, expected_tag, ECHO6_TAG_SIZE) == 0);
+        echo6_wipe(expected_tag, sizeof(expected_tag));
+
+        if (!auth_ok) {
+            status = ECHO6_ERR_AUTH_FAILED;
+            break;
+        }
+
+        if (chunk_len > 0 && fwrite(out_buf, 1, chunk_len, fout) != chunk_len) {
+            status = ECHO6_ERR_IO_FAILED;
+            break;
+        }
+
+        chunk_idx++;
+        if (is_final) {
+            saw_final = 1;
+            if (fgetc(fin) != EOF) status = ECHO6_ERR_BAD_FORMAT;
+            break;
+        }
+    }
+
+    if (status == ECHO6_OK && !saw_final) {
+        status = ECHO6_ERR_BAD_FORMAT;
+    }
+
+    echo6_wipe(in_buf, ECHO6_FILE_CHUNK_SIZE);
+    echo6_wipe(out_buf, ECHO6_FILE_CHUNK_SIZE);
+    echo6_wipe(mac_buf, ECHO6_HEADER_SIZE + 13 + ECHO6_FILE_CHUNK_SIZE);
+    free(in_buf);
+    free(out_buf);
+    free(mac_buf);
+    fclose(fin);
+    fclose(fout);
+
+    if (status != ECHO6_OK) remove(output_path);
+    return status;
+}

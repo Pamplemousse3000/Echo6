@@ -57,6 +57,33 @@ for alias in (src, Path(".") / src.name):
 
 print("[OK] Same-file overwrite blocked (exact & relative paths) with zero data loss.")
 
+# Test streaming file encryption with a 512-bit Session / PQ master key (no password)
+master_key, _ = engine.derive_key(password)
+src.write_bytes(os.urandom(5 * 1024 * 1024))  # 5 MB file
+
+t4 = time.perf_counter()
+engine.encrypt_file_with_key(src, enc, master_key)
+t5 = time.perf_counter()
+
+t6 = time.perf_counter()
+engine.decrypt_file_with_key(enc, dec, master_key)
+t7 = time.perf_counter()
+
+assert src.read_bytes() == dec.read_bytes()
+print(f"[OK] Key-based file encrypted ({5 / (t5 - t4):.1f} MB/s) and decrypted ({5 / (t7 - t6):.1f} MB/s)")
+
+# Tamper test on key-encrypted file
+tampered_file = bytearray(enc.read_bytes())
+tampered_file[100] ^= 0x40
+enc.write_bytes(bytes(tampered_file))
+try:
+    engine.decrypt_file_with_key(enc, dec, master_key)
+    assert False, "Tampered key-encrypted file should have failed!"
+except Echo6Error as e:
+    print(f"[OK] Tampered key-encrypted file blocked: {e}")
+    assert not dec.exists()
+
+engine.wipe_key(master_key)
 
 # Clean up temporary files
 for f in (src, enc, dec):
