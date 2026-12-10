@@ -145,3 +145,11 @@ Official 512-bit (64-byte) reference outputs for `echo6_block`:
 * [ ] **C++ (RAII Wrapper)** — Native zero-overhead desktop & embedded integration
 * [ ] **Rust (Safe FFI Crate)** — Systems programming & memory-safe bindings
 * [ ] **Go (`cgo`) / C# (`P/Invoke`)** — Cloud services & Windows ecosystem
+
+## License & Commercial Use
+
+ECHO 6 is available under a **Dual License**:
+
+* **Open-Source & Research (GNU AGPLv3)**: Free to use, audit, and modify for open-source projects, provided any derivative work or hosted service is also licensed under **AGPLv3**.
+* **Proprietary & Commercial Use**: Integrating ECHO 6 into closed-source or commercial products requires a **Commercial License**. Please contact the author to obtain commercial licensing terms.
+* 
