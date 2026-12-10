@@ -93,7 +93,7 @@ static void mul_add_SpA_plus_Ep(uint16_t U[ECHO6_PQ_NBAR * ECHO6_PQ_N],
         for (int i = 0; i < ECHO6_PQ_NBAR; i++) {
             uint16_t sp_val = Sp[i * ECHO6_PQ_N + j];
             for (int k = 0; k < ECHO6_PQ_N; k++) {
-                U[i * ECHO6_PQ_N + k] += sp_val * A_row[k];
+				U[i * ECHO6_PQ_N + k] = (uint16_t)((uint32_t)U[i * ECHO6_PQ_N + k] + ((uint32_t)sp_val * (uint32_t)A_row[k]));
             }
         }
     }

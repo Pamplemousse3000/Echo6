@@ -2,14 +2,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
-static double now_ms(void) {
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
-}
+#ifdef _WIN32
+  #include <windows.h>
+  static double now_ms(void) {
+      LARGE_INTEGER f, c;
+      QueryPerformanceFrequency(&f);
+      QueryPerformanceCounter(&c);
+      return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+  }
+#else
+  #define _POSIX_C_SOURCE 199309L
+  #include <time.h>
+  static double now_ms(void) {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+  }
+#endif
 
 int main(void) {
     printf("=== ECHO 6 BINARY SECURITY AUDIT (C / AVX2) ===\n\n");

@@ -2,14 +2,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
-#include <windows.h>
 
-static double get_time_sec(void) {
-    LARGE_INTEGER freq, counter;
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&counter);
-    return (double)counter.QuadPart / (double)freq.QuadPart;
-}
+#ifdef _WIN32
+  #include <windows.h>
+  static double get_time_sec(void) {
+      LARGE_INTEGER freq, counter;
+      QueryPerformanceFrequency(&freq);
+      QueryPerformanceCounter(&counter);
+      return (double)counter.QuadPart / (double)freq.QuadPart;
+  }
+#else
+  #define _POSIX_C_SOURCE 199309L
+  #include <time.h>
+  static double get_time_sec(void) {
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+  }
+#endif
 
 int main(void) {
     const size_t BUF_SIZE = 100 * 1024 * 1024; /* 100 MB */
