@@ -9,7 +9,7 @@ else
 	LIB_NAME = libecho6.so
 endif
 
-SRCS = core/src/echo6.c core/src/echo6_aead.c core/src/echo6_file.c
+SRCS = core/src/echo6.c core/src/echo6_aead.c core/src/echo6_file.c core/src/echo6_pq.c
 
 .PHONY: all clean test
 
@@ -36,6 +36,9 @@ test: all
 	python3 tests/python/test_python.py
 	python3 tests/python/test_session.py
 	python3 tests/python/test_file.py
+	python3 tests/python/test_pq.py
+	$(BUILD_DIR)/test_pq: tests/c/test_pq.c core/src/echo6.c core/src/echo6_aead.c core/src/echo6_pq.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -o $@ $^
 
 clean:
 	rm -rf $(BUILD_DIR)

@@ -16,6 +16,10 @@ ECHO6_DEFAULT_ITERS = 200_000
 
 ECHO6_KEY_OVERHEAD = 46
 
+ECHO6_PQ_PK_BYTES = 10272
+ECHO6_PQ_SK_BYTES = 20576
+ECHO6_PQ_CT_BYTES = 10368
+
 
 class Echo6Error(Exception):
     """Exception raised upon a cryptographic or I/O error in libecho6."""
@@ -102,6 +106,28 @@ class Echo6:
         # Secure memory wiping
         self._lib.echo6_wipe.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         self._lib.echo6_wipe.restype = None
+        
+        # Post-Quantum LWE Key Encapsulation Mechanism (KEM)
+        self._lib.echo6_pq_keypair.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        self._lib.echo6_pq_keypair.restype = ctypes.c_int
+
+        self._lib.echo6_pq_encaps.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        self._lib.echo6_pq_encaps.restype = ctypes.c_int
+
+        self._lib.echo6_pq_decaps.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+        ]
+        self._lib.echo6_pq_decaps.restype = ctypes.c_int
+
 
     def encrypt(self, data: bytes | str, password: str, iterations: int = ECHO6_DEFAULT_ITERS) -> bytes:
         if isinstance(data, str):
@@ -261,3 +287,42 @@ class Echo6:
     def wipe_key(self, master_key: ctypes.Array) -> None:
         """Wipes the master key from RAM upon session closure."""
         self._lib.echo6_wipe(master_key, ctypes.sizeof(master_key))
+        
+    def pq_keypair(self) -> tuple[bytes, ctypes.Array]:
+        """Generates a Post-Quantum LWE keypair: (public_key_bytes, wipeable_secret_key_buf)."""
+        pk = (ctypes.c_uint8 * ECHO6_PQ_PK_BYTES)()
+        sk = (ctypes.c_uint8 * ECHO6_PQ_SK_BYTES)()
+        res = self._lib.echo6_pq_keypair(pk, sk)
+        if res != ECHO6_OK:
+            self._raise_for_code(res)
+        return bytes(pk), sk
+
+    def pq_encapsulate(self, peer_public_key: bytes) -> tuple[bytes, ctypes.Array]:
+        """Encapsulates a 512-bit ECHO6 master key for peer_public_key: returns (ciphertext_bytes, master_key_buf)."""
+        if len(peer_public_key) != ECHO6_PQ_PK_BYTES:
+            raise Echo6Error("Invalid Post-Quantum public key length.")
+        ct = (ctypes.c_uint8 * ECHO6_PQ_CT_BYTES)()
+        master_key = (ctypes.c_uint8 * 64)()
+        res = self._lib.echo6_pq_encaps(
+            ctypes.cast(ctypes.c_char_p(peer_public_key), ctypes.POINTER(ctypes.c_uint8)),
+            ct,
+            master_key,
+        )
+        if res != ECHO6_OK:
+            self._raise_for_code(res)
+        return bytes(ct), master_key
+
+    def pq_decapsulate(self, secret_key: ctypes.Array, pq_ciphertext: bytes) -> ctypes.Array:
+        """Decapsulates the 512-bit ECHO6 master key using secret_key and pq_ciphertext."""
+        if len(pq_ciphertext) != ECHO6_PQ_CT_BYTES:
+            raise Echo6Error("Invalid Post-Quantum ciphertext length.")
+        master_key = (ctypes.c_uint8 * 64)()
+        res = self._lib.echo6_pq_decaps(
+            secret_key,
+            ctypes.cast(ctypes.c_char_p(pq_ciphertext), ctypes.POINTER(ctypes.c_uint8)),
+            master_key,
+        )
+        if res != ECHO6_OK:
+            self._raise_for_code(res)
+        return master_key
+
