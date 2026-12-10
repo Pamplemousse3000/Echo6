@@ -16,6 +16,7 @@ Built around a **512-bit ARX (Add-Rotate-Xor) state matrix** inspired by the Sal
 * **512-bit ARX Core (`echo6.c`)**: 4×4 matrix of 32-bit words, 20 rounds (10 column rounds + 10 diagonal rounds), feed-forward state addition, and domain-separated `"ECHO-512-V2-CORE"` initialization constants.
 * **AVX2 8-Block Parallel Pipeline**: Processes 512 bytes per loop iteration using 256-bit SIMD registers, with automatic scalar fallback for ARM/non-AVX2 targets.
 * **Full AEAD Security (`echo6_aead.c`)**:
+  * **Hardware SHA-NI Acceleration**: Runtime CPUID detection (`EAX=7, EBX[29]`) offloads SHA-256 and PBKDF2 to dedicated silicon instructions when available, with automatic scalar fallback.
   * **Encrypt-then-MAC** using standalone SHA-256 and HMAC-SHA256.
   * **Key Separation**: 512-bit master key split into independent 256-bit encryption and 256-bit authentication keys.
   * **Anti-Oracle Design**: Full ciphertext decryption precedes constant-time tag comparison (`echo6_ct_memcmp`), wiping output buffers immediately on authentication failure.
@@ -34,13 +35,14 @@ Measured on a single CPU core (Windows x86_64, `gcc -O3 -march=native`):
 | :--- | :--- | :--- |
 | **Raw Keystream (C AVX2)** | **2,725.21 MB/s (2.66 GB/s)** | 0.35 ns / byte |
 | **Raw Keystream (C Scalar)** | **539.32 MB/s (0.53 GB/s)** | 1.77 ns / byte |
-| **Session AEAD (Python Zero-Copy, 100 MB)** | **289.9 MB/s** | ~3.4 ns / byte |
+| **Full AEAD Session (C Native AVX2 + SHA-NI)** | **1,100.96 MB/s (1.07 GB/s)** | ~0.91 ns / byte |
+| **Full AEAD Session (Python Zero-Copy, 100 MB)** | **807.3 MB/s** | ~1.24 ns / byte |
+| **PBKDF2-HMAC-SHA256 (200,000 iters, SHA-NI)** | **~23 derivations/sec** | **43.0 ms** |
 | **High-Frequency Packet Rate (Python Session)** | **~250,000 msgs/sec** | ~4.0 µs / msg |
 | **Disk Streaming AEAD (`echo6_file.c`)** | **~72.6 MB/s** | Includes PBKDF2-200k + Disk I/O |
-| **Post-Quantum Keypair Gen (`echo6_pq`)** | **~670 keypairs/sec** | **1.49 ms** |
-| **Post-Quantum Encapsulation (`echo6_pq`)** | **~1,230 encaps/sec** | **0.81 ms** |
-| **Post-Quantum Decapsulation (`echo6_pq`)** | **~1,750 decaps/sec** | **0.57 ms** |
-
+| **Post-Quantum Keypair Gen (`echo6_pq`)** | **~816 keypairs/sec** | **1.225 ms** |
+| **Post-Quantum Encapsulation (`echo6_pq`)** | **~1,670 encaps/sec** | **0.599 ms** |
+| **Post-Quantum Decapsulation (`echo6_pq`)** | **~1,833 decaps/sec** | **0.545 ms** |
 ---
 
 ## Project Structure
@@ -67,7 +69,8 @@ Echo6/
 │   ├── c/
 │   │   ├── test_kat.c       # Known Answer Tests (KAT)
 │   │   ├── bench_echo6.c    # 1 GB raw throughput benchmark
-│   │   └── audit_echo6.c    # Canary bounds, AVX2 parity, RNG & timing audit
+│   │   ├── audit_echo6.c    # Canary bounds, AVX2 parity, RNG & timing audit
+│   │   └── test_pq.c
 │   └── python/
 │       ├── test_python.py   # Password AEAD & tamper tests
 │       ├── test_session.py  # Session key derivation & high-rate benchmark
@@ -91,11 +94,13 @@ Echo6/
 # Run C security audit and Known Answer Tests
 .\build\test_kat.exe
 .\build\audit_echo6.exe
+.\build\test_pq.exe
 
 # Run Python integration & session benchmarks
 python tests/python/test_python.py
 python tests/python/test_session.py
 python tests/python/test_file.py
+python tests/python/test_pq.py
 ```
 
 ### Linux / macOS
@@ -172,4 +177,3 @@ ECHO 6 is available under a **Dual License**:
 
 * **Open-Source & Research (GNU AGPLv3)**: Free to use, audit, and modify for open-source projects, provided any derivative work or hosted service is also licensed under **AGPLv3**.
 * **Proprietary & Commercial Use**: Integrating ECHO 6 into closed-source or commercial products requires a **Commercial License**. Please contact the author to obtain commercial licensing terms.
-* 

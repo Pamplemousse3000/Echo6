@@ -1,5 +1,10 @@
 #include "echo6_aead.h"
 #include <string.h>
+#if defined(__x86_64__) || defined(_M_X64)
+  #include <immintrin.h>
+  #include <cpuid.h>
+  #define ECHO6_CAN_SHANI 1
+#endif
 
 #ifdef _WIN32
   #include <windows.h>
@@ -73,7 +78,7 @@ static const uint32_t K256[64] = {
     h = t1 + t2; \
 } while (0)
 
-static void sha256_transform(sha256_ctx *ctx, const uint8_t data[64]) {
+static void sha256_transform_scalar(sha256_ctx *ctx, const uint8_t data[64]) {
     uint32_t w[64];
     for (int i = 0; i < 16; i++) {
         w[i] = LOAD32_BE(data + (i * 4));
@@ -100,6 +105,213 @@ static void sha256_transform(sha256_ctx *ctx, const uint8_t data[64]) {
 
     ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
     ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+#ifdef ECHO6_CAN_SHANI
+__attribute__((target("sha,sse4.1")))
+static void sha256_transform_shani(uint32_t state[8], const uint8_t block[64]) {
+    __m128i STATE0, STATE1, MSG, TMP;
+    __m128i MSG0, MSG1, MSG2, MSG3;
+    __m128i ABEF_SAVE, CDGH_SAVE;
+
+    const __m128i MASK = _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+
+    /* Explicit hardware register layout required by _mm_sha256rnds2_epu32:
+     * STATE0 = [A, B, E, F] (lane3=A, lane2=B, lane1=E, lane0=F)
+     * STATE1 = [C, D, G, H] (lane3=C, lane2=D, lane1=G, lane0=H) */
+    STATE0 = _mm_set_epi32(state[0], state[1], state[4], state[5]);
+    STATE1 = _mm_set_epi32(state[2], state[3], state[6], state[7]);
+
+    ABEF_SAVE = STATE0;
+    CDGH_SAVE = STATE1;
+
+    /* Rounds 0..3 */
+    MSG0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(block + 0)), MASK);
+    MSG  = _mm_add_epi32(MSG0, _mm_set_epi32(0xE9B5DBA5, 0xB5C0FBCF, 0x71374491, 0x428A2F98));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+
+    /* Rounds 4..7 */
+    MSG1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(block + 16)), MASK);
+    MSG  = _mm_add_epi32(MSG1, _mm_set_epi32(0xAB1C5ED5, 0x923F82A4, 0x59F111F1, 0x3956C25B));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+    /* Rounds 8..11 */
+    MSG2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(block + 32)), MASK);
+    MSG  = _mm_add_epi32(MSG2, _mm_set_epi32(0x550C7DC3, 0x243185BE, 0x12835B01, 0xD807AA98));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+
+    /* Rounds 12..15 */
+    MSG3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(block + 48)), MASK);
+    MSG  = _mm_add_epi32(MSG3, _mm_set_epi32(0xC19BF174, 0x9BDC06A7, 0x80DEB1FE, 0x72BE5D74));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG3, MSG2, 4);
+    MSG0 = _mm_add_epi32(MSG0, TMP);
+    MSG0 = _mm_sha256msg2_epu32(MSG0, MSG3);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG2 = _mm_sha256msg1_epu32(MSG2, MSG3);
+
+    /* Rounds 16..19 */
+    MSG  = _mm_add_epi32(MSG0, _mm_set_epi32(0x240CA1CC, 0x0FC19DC6, 0xEFBE4786, 0xE49B69C1));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG0, MSG3, 4);
+    MSG1 = _mm_add_epi32(MSG1, TMP);
+    MSG1 = _mm_sha256msg2_epu32(MSG1, MSG0);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG3 = _mm_sha256msg1_epu32(MSG3, MSG0);
+
+    /* Rounds 20..23 */
+    MSG  = _mm_add_epi32(MSG1, _mm_set_epi32(0x76F988DA, 0x5CB0A9DC, 0x4A7484AA, 0x2DE92C6F));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG1, MSG0, 4);
+    MSG2 = _mm_add_epi32(MSG2, TMP);
+    MSG2 = _mm_sha256msg2_epu32(MSG2, MSG1);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+    /* Rounds 24..27 */
+    MSG  = _mm_add_epi32(MSG2, _mm_set_epi32(0xBF597FC7, 0xB00327C8, 0xA831C66D, 0x983E5152));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG2, MSG1, 4);
+    MSG3 = _mm_add_epi32(MSG3, TMP);
+    MSG3 = _mm_sha256msg2_epu32(MSG3, MSG2);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+
+    /* Rounds 28..31 */
+    MSG  = _mm_add_epi32(MSG3, _mm_set_epi32(0x14292967, 0x06CA6351, 0xD5A79147, 0xC6E00BF3));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG3, MSG2, 4);
+    MSG0 = _mm_add_epi32(MSG0, TMP);
+    MSG0 = _mm_sha256msg2_epu32(MSG0, MSG3);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG2 = _mm_sha256msg1_epu32(MSG2, MSG3);
+
+    /* Rounds 32..35 */
+    MSG  = _mm_add_epi32(MSG0, _mm_set_epi32(0x53380D13, 0x4D2C6DFC, 0x2E1B2138, 0x27B70A85));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG0, MSG3, 4);
+    MSG1 = _mm_add_epi32(MSG1, TMP);
+    MSG1 = _mm_sha256msg2_epu32(MSG1, MSG0);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG3 = _mm_sha256msg1_epu32(MSG3, MSG0);
+
+    /* Rounds 36..39 */
+    MSG  = _mm_add_epi32(MSG1, _mm_set_epi32(0x92722C85, 0x81C2C92E, 0x766A0ABB, 0x650A7354));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG1, MSG0, 4);
+    MSG2 = _mm_add_epi32(MSG2, TMP);
+    MSG2 = _mm_sha256msg2_epu32(MSG2, MSG1);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+    /* Rounds 40..43 */
+    MSG  = _mm_add_epi32(MSG2, _mm_set_epi32(0xC76C51A3, 0xC24B8B70, 0xA81A664B, 0xA2BFE8A1));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG2, MSG1, 4);
+    MSG3 = _mm_add_epi32(MSG3, TMP);
+    MSG3 = _mm_sha256msg2_epu32(MSG3, MSG2);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+
+    /* Rounds 44..47 */
+    MSG  = _mm_add_epi32(MSG3, _mm_set_epi32(0x106AA070, 0xF40E3585, 0xD6990624, 0xD192E819));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG3, MSG2, 4);
+    MSG0 = _mm_add_epi32(MSG0, TMP);
+    MSG0 = _mm_sha256msg2_epu32(MSG0, MSG3);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG2 = _mm_sha256msg1_epu32(MSG2, MSG3);
+
+    /* Rounds 48..51 */
+    MSG  = _mm_add_epi32(MSG0, _mm_set_epi32(0x34B0BCB5, 0x2748774C, 0x1E376C08, 0x19A4C116));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG0, MSG3, 4);
+    MSG1 = _mm_add_epi32(MSG1, TMP);
+    MSG1 = _mm_sha256msg2_epu32(MSG1, MSG0);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG3 = _mm_sha256msg1_epu32(MSG3, MSG0);
+
+    /* Rounds 52..55 */
+    MSG  = _mm_add_epi32(MSG1, _mm_set_epi32(0x682E6FF3, 0x5B9CCA4F, 0x4ED8AA4A, 0x391C0CB3));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG1, MSG0, 4);
+    MSG2 = _mm_add_epi32(MSG2, TMP);
+    MSG2 = _mm_sha256msg2_epu32(MSG2, MSG1);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG0 = _mm_sha256msg1_epu32(MSG0, MSG1);
+
+    /* Rounds 56..59 */
+    MSG  = _mm_add_epi32(MSG2, _mm_set_epi32(0x8CC70208, 0x84C87814, 0x78A5636F, 0x748F82EE));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    TMP  = _mm_alignr_epi8(MSG2, MSG1, 4);
+    MSG3 = _mm_add_epi32(MSG3, TMP);
+    MSG3 = _mm_sha256msg2_epu32(MSG3, MSG2);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+    MSG1 = _mm_sha256msg1_epu32(MSG1, MSG2);
+
+    /* Rounds 60..63 */
+    MSG  = _mm_add_epi32(MSG3, _mm_set_epi32(0xC67178F2, 0xBEF9A3F7, 0xA4506CEB, 0x90BEFFFA));
+    STATE1 = _mm_sha256rnds2_epu32(STATE1, STATE0, MSG);
+    MSG  = _mm_shuffle_epi32(MSG, 0x0E);
+    STATE0 = _mm_sha256rnds2_epu32(STATE0, STATE1, MSG);
+
+    /* Feed-forward addition and explicit lane store */
+    STATE0 = _mm_add_epi32(STATE0, ABEF_SAVE);
+    STATE1 = _mm_add_epi32(STATE1, CDGH_SAVE);
+
+    uint32_t abef[4], cdgh[4];
+    _mm_storeu_si128((__m128i *)abef, STATE0);
+    _mm_storeu_si128((__m128i *)cdgh, STATE1);
+
+    state[0] = abef[3]; /* A */
+    state[1] = abef[2]; /* B */
+    state[2] = cdgh[3]; /* C */
+    state[3] = cdgh[2]; /* D */
+    state[4] = abef[1]; /* E */
+    state[5] = abef[0]; /* F */
+    state[6] = cdgh[1]; /* G */
+    state[7] = cdgh[0]; /* H */
+}
+#endif
+
+/* Runtime dispatcher: queries hardware CPUID (EAX=7, ECX=0, EBX bit 29) for SHA-NI */
+static void sha256_transform(sha256_ctx *ctx, const uint8_t block[64]) {
+#ifdef ECHO6_CAN_SHANI
+    static int has_shani = -1;
+    if (__builtin_expect(has_shani < 0, 0)) {
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+            has_shani = ((ebx >> 29) & 1) ? 1 : 0;
+        } else {
+            has_shani = 0;
+        }
+    }
+    if (has_shani) {
+        sha256_transform_shani(ctx->state, block);
+        return;
+    }
+#endif
+    sha256_transform_scalar(ctx, block);
 }
 
 static void sha256_init(sha256_ctx *ctx) {
