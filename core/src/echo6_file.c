@@ -8,6 +8,7 @@
   #include <bcrypt.h>
 #else
   #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 /* Detects if two paths point to the exact same physical file (handles relative paths & symlinks) */
@@ -51,6 +52,21 @@ static int destination_exists(const char *path) {
         return 1;
     }
     return 0;
+}
+
+/* Atomically publishes temp_path to final_path without ever overwriting an existing destination (TOCTOU-safe) */
+static int atomic_publish_file(const char *temp_path, const char *final_path) {
+#ifdef _WIN32
+    /* Without MOVEFILE_REPLACE_EXISTING, Windows fails atomically if final_path already exists */
+    return MoveFileExA(temp_path, final_path, 0) ? 0 : -1;
+#else
+    /* link() fails atomically with EEXIST if final_path was created concurrently */
+    if (link(temp_path, final_path) != 0) {
+        return -1;
+    }
+    unlink(temp_path);
+    return 0;
+#endif
 }
 
 static int file_random_bytes(uint8_t *buf, size_t len) {
@@ -131,7 +147,7 @@ ECHO6_API int echo6_encrypt_file(
 		return ECHO6_ERR_INVALID_ARG;
 	}
 
-	FILE *fout = fopen(temp_path, "wb");
+	FILE *fout = fopen(temp_path, "wbx");
 	if (!fout) {
         fclose(fin);
         return ECHO6_ERR_IO_FAILED;
@@ -229,10 +245,10 @@ ECHO6_API int echo6_encrypt_file(
         return status;
     }
 
-    if (rename(temp_path, output_path) != 0) {
-        remove(temp_path);
-        return ECHO6_ERR_IO_FAILED;
-    }
+    if (atomic_publish_file(temp_path, output_path) != 0) {
+		remove(temp_path);
+		return ECHO6_ERR_IO_FAILED;
+	}
     return ECHO6_OK;
 }
 
@@ -276,7 +292,7 @@ ECHO6_API int echo6_decrypt_file(
 		return ECHO6_ERR_INVALID_ARG;
 	}
 
-	FILE *fout = fopen(temp_path, "wb");
+	FILE *fout = fopen(temp_path, "wbx");
 	if (!fout) {
         fclose(fin);
         return ECHO6_ERR_IO_FAILED;
@@ -367,10 +383,10 @@ ECHO6_API int echo6_decrypt_file(
         return status;
     }
 
-    if (rename(temp_path, output_path) != 0) {
-        remove(temp_path);
-        return ECHO6_ERR_IO_FAILED;
-    }
+    if (atomic_publish_file(temp_path, output_path) != 0) {
+		remove(temp_path);
+		return ECHO6_ERR_IO_FAILED;
+	}
     return ECHO6_OK;
 }
 
@@ -401,7 +417,7 @@ ECHO6_API int echo6_encrypt_file_key(
 		return ECHO6_ERR_INVALID_ARG;
 	}
 
-	FILE *fout = fopen(temp_path, "wb");
+	FILE *fout = fopen(temp_path, "wbx");
 	if (!fout) {
         fclose(fin);
         return ECHO6_ERR_IO_FAILED;
@@ -490,10 +506,10 @@ ECHO6_API int echo6_encrypt_file_key(
         return status;
     }
 
-    if (rename(temp_path, output_path) != 0) {
-        remove(temp_path);
-        return ECHO6_ERR_IO_FAILED;
-    }
+    if (atomic_publish_file(temp_path, output_path) != 0) {
+		remove(temp_path);
+		return ECHO6_ERR_IO_FAILED;
+	}
     return ECHO6_OK;
 }
 
@@ -528,7 +544,7 @@ ECHO6_API int echo6_decrypt_file_key(
 		return ECHO6_ERR_INVALID_ARG;
 	}
 
-	FILE *fout = fopen(temp_path, "wb");
+	FILE *fout = fopen(temp_path, "wbx");
 	if (!fout) {
         fclose(fin);
         return ECHO6_ERR_IO_FAILED;
@@ -621,7 +637,7 @@ ECHO6_API int echo6_decrypt_file_key(
 		return status;
 	}
 
-	if (rename(temp_path, output_path) != 0) {
+	if (atomic_publish_file(temp_path, output_path) != 0) {
 		remove(temp_path);
 		return ECHO6_ERR_IO_FAILED;
 	}
