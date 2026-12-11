@@ -250,7 +250,18 @@ Official 512-bit (64-byte) reference outputs for `echo6_block`:
 * [x] **C99 / C11 Core (`libecho6`)** — Native AVX2 engine, SHA-NI acceleration, streaming file API, and system-wide linking (`-lecho6`)
 * [x] **Python (`ctypes` Zero-Copy)** — Native integration, session API, and ready-to-use `pip install .` packaging
 
-> **Future Architecture (`ECHO 7+`)**: ECHO 6 (`v1.3.3`) is now feature-complete and enters maintenance mode. Additional language bindings (C++, Rust, Go, C#) and next-generation cryptographic primitives (unified duplex permutations, Argon2id KDF, and 128-bit nonces) are reserved for **ECHO 7** and **ECHO 8**.
+### Next-Generation Research Roadmap (`ECHO 7` & `ECHO 8`)
+
+With **ECHO 6 (`v1.3.3`)** now feature-complete and entering maintenance mode, active research moves to the next two iterations of the ECHO cryptographic family:
+
+* **ECHO 7 (Compact & Unified Evolution)**:
+  * **Unified Permutation Architecture**: Replaces the separate ARX stream + HMAC-SHA256 assembly with a single unified Sponge/Duplex or ARX-Poly1305 construction to double authenticated throughput (~2.2–2.8 GB/s) and cut code size in half.
+  * **Memory-Hard KDF & Extended Nonces**: Upgrades password derivation to **Argon2id** (GPU/ASIC resistance) and expands session nonces to **128 bits** to eliminate key-rotation constraints.
+  * **Compact Post-Quantum Keys**: Explores structured lattice parameters (Ring/Module-LWE) to reduce public key sizes from ~10 KB down to ~1.2 KB.
+* **ECHO 8 (Parallel & Energy-Efficient Research)**:
+  * **Deferred-Coupling SIMD Parallelism (`ECHO8-P`)**: Evolves multiple independent sub-states in parallel across wide vector lanes (AVX-512, ARM NEON/SVE, RISC-V Vector) to target **4–8 GB/s** on a single CPU core.
+  * **Hardware Energy Optimization (`ECHO8-E`)**: Eliminates memory-heavy S-Boxes in favor of single-cycle logic gates (`XOR`, `AND`, wired rotations) to minimize silicon area and energy consumption (< 1 cycle/byte in software, sub-watt 800G datacenter throughput in ASIC/FPGA).
+  * **256-bit Post-Quantum Symmetric Margin**: Sizes internal hidden state capacity ($\ge 512$ bits) to preserve a full 256-bit security margin against quantum Grover/Simon attacks.
 
 ---
 
