@@ -29,10 +29,16 @@ static int pq_random_bytes(uint8_t *buf, size_t len) {
 }
 
 /* Deterministic centered binomial sampler (CBD eta=6, variance 3.0) from seed */
-static void sample_noise(uint16_t *out, size_t count, const uint8_t seed[32], uint64_t domain_id) {
+static int sample_noise(uint16_t *out, size_t count, const uint8_t seed[32], uint64_t domain_id) {
     size_t byte_len = count * 2;
     uint8_t *rnd = (uint8_t *)calloc(byte_len, 1);
     uint8_t *zeros = (uint8_t *)calloc(byte_len, 1);
+    if (!rnd || !zeros) {
+        free(rnd);
+        free(zeros);
+        return ECHO6_ERR_INVALID_ARG;
+    }
+
     uint8_t nonce[8] = {0};
     for (int i = 0; i < 8; i++) nonce[i] = (uint8_t)((domain_id >> (8 * i)) & 0xFF);
 
@@ -50,6 +56,7 @@ static void sample_noise(uint16_t *out, size_t count, const uint8_t seed[32], ui
     echo6_wipe(rnd, byte_len);
     free(rnd);
     free(zeros);
+    return ECHO6_OK;
 }
 
 /* Generates a single row of matrix A (640 16-bit words) on-the-fly via ECHO6 AVX2 */
@@ -93,7 +100,7 @@ static void mul_add_SpA_plus_Ep(uint16_t U[ECHO6_PQ_NBAR * ECHO6_PQ_N],
         for (int i = 0; i < ECHO6_PQ_NBAR; i++) {
             uint16_t sp_val = Sp[i * ECHO6_PQ_N + j];
             for (int k = 0; k < ECHO6_PQ_N; k++) {
-				U[i * ECHO6_PQ_N + k] = (uint16_t)((uint32_t)U[i * ECHO6_PQ_N + k] + ((uint32_t)sp_val * (uint32_t)A_row[k]));
+                U[i * ECHO6_PQ_N + k] = (uint16_t)((uint32_t)U[i * ECHO6_PQ_N + k] + ((uint32_t)sp_val * (uint32_t)A_row[k]));
             }
         }
     }
@@ -183,25 +190,40 @@ static void derive_final_master_key(const uint8_t k_bar[32],
 }
 
 /* Internal deterministic encapsulation (used by encaps and FO re-encryption in decaps) */
-static void pq_encaps_deterministic(const uint8_t pk[ECHO6_PQ_PK_BYTES],
-                                    const uint8_t mu[32],
-                                    const uint8_t pk_hash[32],
-                                    uint8_t ct[ECHO6_PQ_CT_BYTES],
-                                    uint8_t k_bar[32]) {
+static int pq_encaps_deterministic(const uint8_t pk[ECHO6_PQ_PK_BYTES],
+                                   const uint8_t mu[32],
+                                   const uint8_t pk_hash[32],
+                                   uint8_t ct[ECHO6_PQ_CT_BYTES],
+                                   uint8_t k_bar[32]) {
+    size_t mat_bytes = ECHO6_PQ_NBAR * ECHO6_PQ_N * sizeof(uint16_t);
+    uint16_t *Sp = (uint16_t *)malloc(mat_bytes);
+    uint16_t *Ep = (uint16_t *)malloc(mat_bytes);
+    if (!Sp || !Ep) {
+        free(Sp);
+        free(Ep);
+        return ECHO6_ERR_INVALID_ARG;
+    }
+
     uint8_t seed_SE[32];
     derive_fo_coins(pk_hash, mu, seed_SE, k_bar);
 
     const uint8_t *seed_A = pk;
     const uint16_t *B = (const uint16_t *)(pk + ECHO6_PQ_SEED_BYTES);
 
-    uint16_t *Sp  = (uint16_t *)malloc(ECHO6_PQ_NBAR * ECHO6_PQ_N * sizeof(uint16_t));
-    uint16_t *Ep  = (uint16_t *)malloc(ECHO6_PQ_NBAR * ECHO6_PQ_N * sizeof(uint16_t));
     uint16_t Epp[ECHO6_PQ_NBAR * ECHO6_PQ_NBAR];
     uint16_t encoded_mu[64];
 
-    sample_noise(Sp,  ECHO6_PQ_NBAR * ECHO6_PQ_N, seed_SE, 1);
-    sample_noise(Ep,  ECHO6_PQ_NBAR * ECHO6_PQ_N, seed_SE, 2);
-    sample_noise(Epp, ECHO6_PQ_NBAR * ECHO6_PQ_NBAR, seed_SE, 3);
+    if (sample_noise(Sp,  ECHO6_PQ_NBAR * ECHO6_PQ_N, seed_SE, 1) != ECHO6_OK ||
+        sample_noise(Ep,  ECHO6_PQ_NBAR * ECHO6_PQ_N, seed_SE, 2) != ECHO6_OK ||
+        sample_noise(Epp, ECHO6_PQ_NBAR * ECHO6_PQ_NBAR, seed_SE, 3) != ECHO6_OK) {
+        echo6_wipe(seed_SE, sizeof(seed_SE));
+        echo6_wipe(Sp, mat_bytes);
+        echo6_wipe(Ep, mat_bytes);
+        echo6_wipe(Epp, sizeof(Epp));
+        free(Sp);
+        free(Ep);
+        return ECHO6_ERR_INVALID_ARG;
+    }
 
     uint16_t *U = (uint16_t *)ct;
     uint16_t *V = (uint16_t *)(ct + 2 * ECHO6_PQ_NBAR * ECHO6_PQ_N);
@@ -213,29 +235,50 @@ static void pq_encaps_deterministic(const uint8_t pk[ECHO6_PQ_PK_BYTES],
     for (int i = 0; i < 64; i++) V[i] += encoded_mu[i];
 
     echo6_wipe(seed_SE, sizeof(seed_SE));
-    echo6_wipe(Sp, ECHO6_PQ_NBAR * ECHO6_PQ_N * sizeof(uint16_t));
-    echo6_wipe(Ep, ECHO6_PQ_NBAR * ECHO6_PQ_N * sizeof(uint16_t));
+    echo6_wipe(encoded_mu, sizeof(encoded_mu));
+    echo6_wipe(Sp, mat_bytes);
+    echo6_wipe(Ep, mat_bytes);
     echo6_wipe(Epp, sizeof(Epp));
     free(Sp);
     free(Ep);
+    return ECHO6_OK;
 }
 
 ECHO6_API int echo6_pq_keypair(uint8_t pk[ECHO6_PQ_PK_BYTES], uint8_t sk[ECHO6_PQ_SK_BYTES]) {
     if (!pk || !sk) return ECHO6_ERR_INVALID_ARG;
 
+    size_t mat_bytes = ECHO6_PQ_N * ECHO6_PQ_NBAR * sizeof(uint16_t);
+    uint16_t *S = (uint16_t *)malloc(mat_bytes);
+    uint16_t *E = (uint16_t *)malloc(mat_bytes);
+    if (!S || !E) {
+        free(S);
+        free(E);
+        return ECHO6_ERR_INVALID_ARG;
+    }
+
     uint8_t s_reject[32], seed_SE[32];
     if (pq_random_bytes(s_reject, 32) != 0 ||
         pq_random_bytes(pk, ECHO6_PQ_SEED_BYTES) != 0 ||
         pq_random_bytes(seed_SE, 32) != 0) {
+        echo6_wipe(s_reject, sizeof(s_reject));
+        echo6_wipe(seed_SE, sizeof(seed_SE));
+        free(S);
+        free(E);
         return ECHO6_ERR_RNG_FAILED;
     }
 
-    uint16_t *S = (uint16_t *)malloc(ECHO6_PQ_N * ECHO6_PQ_NBAR * sizeof(uint16_t));
-    uint16_t *E = (uint16_t *)malloc(ECHO6_PQ_N * ECHO6_PQ_NBAR * sizeof(uint16_t));
-    uint16_t *B = (uint16_t *)(pk + ECHO6_PQ_SEED_BYTES);
+    if (sample_noise(S, ECHO6_PQ_N * ECHO6_PQ_NBAR, seed_SE, 10) != ECHO6_OK ||
+        sample_noise(E, ECHO6_PQ_N * ECHO6_PQ_NBAR, seed_SE, 11) != ECHO6_OK) {
+        echo6_wipe(seed_SE, sizeof(seed_SE));
+        echo6_wipe(s_reject, sizeof(s_reject));
+        echo6_wipe(S, mat_bytes);
+        echo6_wipe(E, mat_bytes);
+        free(S);
+        free(E);
+        return ECHO6_ERR_INVALID_ARG;
+    }
 
-    sample_noise(S, ECHO6_PQ_N * ECHO6_PQ_NBAR, seed_SE, 10);
-    sample_noise(E, ECHO6_PQ_N * ECHO6_PQ_NBAR, seed_SE, 11);
+    uint16_t *B = (uint16_t *)(pk + ECHO6_PQ_SEED_BYTES);
     mul_add_AS_plus_E(B, pk, S, E);
 
     /* Build SK: s_reject (32B) || pk (10272B) || S (10240B) || pk_hash (32B) */
@@ -247,8 +290,8 @@ ECHO6_API int echo6_pq_keypair(uint8_t pk[ECHO6_PQ_PK_BYTES], uint8_t sk[ECHO6_P
 
     echo6_wipe(seed_SE, sizeof(seed_SE));
     echo6_wipe(s_reject, sizeof(s_reject));
-    echo6_wipe(S, ECHO6_PQ_N * ECHO6_PQ_NBAR * sizeof(uint16_t));
-    echo6_wipe(E, ECHO6_PQ_N * ECHO6_PQ_NBAR * sizeof(uint16_t));
+    echo6_wipe(S, mat_bytes);
+    echo6_wipe(E, mat_bytes);
     free(S);
     free(E);
     return ECHO6_OK;
@@ -263,7 +306,13 @@ ECHO6_API int echo6_pq_encaps(const uint8_t pk[ECHO6_PQ_PK_BYTES],
     if (pq_random_bytes(mu, 32) != 0) return ECHO6_ERR_RNG_FAILED;
 
     hash_pk(pk, pk_hash);
-    pq_encaps_deterministic(pk, mu, pk_hash, ct, k_bar);
+    int res = pq_encaps_deterministic(pk, mu, pk_hash, ct, k_bar);
+    if (res != ECHO6_OK) {
+        echo6_wipe(mu, sizeof(mu));
+        echo6_wipe(k_bar, sizeof(k_bar));
+        return res;
+    }
+
     derive_final_master_key(k_bar, ct, out_master_key);
 
     echo6_wipe(mu, sizeof(mu));
@@ -275,6 +324,9 @@ ECHO6_API int echo6_pq_decaps(const uint8_t sk[ECHO6_PQ_SK_BYTES],
                               const uint8_t ct[ECHO6_PQ_CT_BYTES],
                               uint8_t out_master_key[ECHO6_MASTER_KEY_SIZE]) {
     if (!sk || !ct || !out_master_key) return ECHO6_ERR_INVALID_ARG;
+
+    uint8_t *ct_prime = (uint8_t *)malloc(ECHO6_PQ_CT_BYTES);
+    if (!ct_prime) return ECHO6_ERR_INVALID_ARG;
 
     const uint8_t *s_reject = sk;
     const uint8_t *pk       = sk + 32;
@@ -300,8 +352,15 @@ ECHO6_API int echo6_pq_decaps(const uint8_t sk[ECHO6_PQ_SK_BYTES],
     decode_mu(mu_prime, M);
 
     /* Constant-time Fujisaki-Okamoto verification (full re-encryption) */
-    uint8_t *ct_prime = (uint8_t *)malloc(ECHO6_PQ_CT_BYTES);
-    pq_encaps_deterministic(pk, mu_prime, pk_hash, ct_prime, k_bar_prime);
+    int res = pq_encaps_deterministic(pk, mu_prime, pk_hash, ct_prime, k_bar_prime);
+    if (res != ECHO6_OK) {
+        echo6_wipe(M, sizeof(M));
+        echo6_wipe(mu_prime, sizeof(mu_prime));
+        echo6_wipe(k_bar_prime, sizeof(k_bar_prime));
+        echo6_wipe(ct_prime, ECHO6_PQ_CT_BYTES);
+        free(ct_prime);
+        return res;
+    }
 
     int diff = echo6_ct_memcmp(ct, ct_prime, ECHO6_PQ_CT_BYTES);
     uint8_t mask = (uint8_t)(-(int)(diff == 0)); /* 0xFF if valid, 0x00 if tampered */

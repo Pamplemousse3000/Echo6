@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 199309L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +27,7 @@
 int main(void) {
     printf("=== ECHO 6 POST-QUANTUM LWE KEM NATIVE C TEST ===\n\n");
 
+    int ret = 1;
     uint8_t *alice_pk = (uint8_t *)malloc(ECHO6_PQ_PK_BYTES);
     uint8_t *alice_sk = (uint8_t *)malloc(ECHO6_PQ_SK_BYTES);
     uint8_t *capsule  = (uint8_t *)malloc(ECHO6_PQ_CT_BYTES);
@@ -34,14 +37,14 @@ int main(void) {
 
     if (!alice_pk || !alice_sk || !capsule) {
         printf("[FAIL] Memory allocation error.\n");
-        return 1;
+        goto cleanup;
     }
 
     /* 1. Keypair Generation */
     double t0 = now_ms();
     if (echo6_pq_keypair(alice_pk, alice_sk) != ECHO6_OK) {
         printf("[FAIL] Keypair generation failed.\n");
-        return 1;
+        goto cleanup;
     }
     double t1 = now_ms();
     printf("[OK] 1. Alice Keypair generated in %.2f ms (PK: %d B, SK: %d B)\n",
@@ -51,7 +54,7 @@ int main(void) {
     double t2 = now_ms();
     if (echo6_pq_encaps(alice_pk, capsule, bob_key) != ECHO6_OK) {
         printf("[FAIL] Encapsulation failed.\n");
-        return 1;
+        goto cleanup;
     }
     double t3 = now_ms();
     printf("[OK] 2. Bob Encapsulation completed in %.2f ms (Capsule: %d B)\n",
@@ -61,13 +64,13 @@ int main(void) {
     double t4 = now_ms();
     if (echo6_pq_decaps(alice_sk, capsule, alice_key) != ECHO6_OK) {
         printf("[FAIL] Decapsulation failed.\n");
-        return 1;
+        goto cleanup;
     }
     double t5 = now_ms();
 
     if (memcmp(alice_key, bob_key, ECHO6_MASTER_KEY_SIZE) != 0) {
         printf("[FAIL] Shared 512-bit master keys do not match!\n");
-        return 1;
+        goto cleanup;
     }
     printf("[OK] 3. Alice Decapsulation completed in %.2f ms - Shared 512-bit key matches!\n",
            t5 - t4);
@@ -82,7 +85,7 @@ int main(void) {
         echo6_decrypt_key(alice_key, ct_msg, ct_len, pt_msg, &pt_len) != ECHO6_OK ||
         pt_len != sizeof(msg) || memcmp(msg, pt_msg, sizeof(msg)) != 0) {
         printf("[FAIL] AEAD communication with shared PQ key failed!\n");
-        return 1;
+        goto cleanup;
     }
     printf("[OK] 4. End-to-end AEAD encryption/decryption verified in pure C.\n");
 
@@ -90,27 +93,28 @@ int main(void) {
     capsule[42] ^= 0x01; /* Flip 1 bit */
     if (echo6_pq_decaps(alice_sk, capsule, fake_key) != ECHO6_OK) {
         printf("[FAIL] Decaps returned an error code instead of implicit rejection.\n");
-        return 1;
+        goto cleanup;
     }
     if (memcmp(fake_key, bob_key, ECHO6_MASTER_KEY_SIZE) == 0) {
         printf("[FAIL] CCA2 implicit rejection failed: identical key derived!\n");
-        return 1;
+        goto cleanup;
     }
     if (echo6_decrypt_key(fake_key, ct_msg, ct_len, pt_msg, &pt_len) != ECHO6_ERR_AUTH_FAILED) {
         printf("[FAIL] Tampered capsule allowed AEAD decryption!\n");
-        return 1;
+        goto cleanup;
     }
     printf("[OK] 5. CCA2 implicit rejection verified (1-bit capsule tamper blocked).\n");
 
-    /* Secure cleanup */
-    echo6_wipe(alice_sk, ECHO6_PQ_SK_BYTES);
+    printf("\n=== NATIVE C PQ TEST SUITE: 100%% PASSED ===\n");
+    ret = 0;
+
+cleanup:
+    if (alice_sk) echo6_wipe(alice_sk, ECHO6_PQ_SK_BYTES);
     echo6_wipe(bob_key, sizeof(bob_key));
     echo6_wipe(alice_key, sizeof(alice_key));
     echo6_wipe(fake_key, sizeof(fake_key));
     free(alice_pk);
     free(alice_sk);
     free(capsule);
-
-    printf("\n=== NATIVE C PQ TEST SUITE: 100%% PASSED ===\n");
-    return 0;
+    return ret;
 }

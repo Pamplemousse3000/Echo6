@@ -40,7 +40,7 @@ ECHO6_API int echo6_pq_encaps(
 
 /**
  * Decapsulates the 64-byte ECHO6 master key from `ct` using the secret key `sk`.
- * Uses constant-time Fujisaki-Okamoto implicit rejection (CCA2-secure).
+ * Uses constant-time Fujisaki-Okamoto implicit rejection (experimental Fujisaki-Okamoto CCA2-style implicit rejection).
  */
 ECHO6_API int echo6_pq_decaps(
     const uint8_t sk[ECHO6_PQ_SK_BYTES],

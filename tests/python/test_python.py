@@ -18,6 +18,7 @@ print("[OK] Encryption and decryption succeeded.")
 print("\n=== 2. Weak Password Policy Test ===")
 try:
     engine.encrypt(message, "1234")
+    assert False, "Weak password should have raised Echo6Error!"
 except Echo6Error as e:
     print(f"[OK] Rejection confirmed: {e}")
 
@@ -26,6 +27,7 @@ tampered = bytearray(encrypted)
 tampered[40] ^= 0x01  # Flip a single bit in the ciphertext
 try:
     engine.decrypt(bytes(tampered), password)
+    assert False, "Tampered ciphertext should have raised Echo6Error!"
 except Echo6Error as e:
     print(f"[OK] Tampering detected: {e}")
 

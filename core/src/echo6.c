@@ -197,8 +197,8 @@ static void echo6_xor_8blocks_avx2(
         _mm256_store_si256((__m256i *)ks[i], s[i]);
     }
 
+    uint32_t blk[16];
     for (int b = 0; b < 8; b++) {
-        uint32_t blk[16];
         for (int w = 0; w < 16; w++) {
             blk[w] = ks[w][b];
         }
@@ -210,6 +210,9 @@ static void echo6_xor_8blocks_avx2(
         _mm256_storeu_si256((__m256i *)(out + b * 64),      _mm256_xor_si256(v_in0, v_ks0));
         _mm256_storeu_si256((__m256i *)(out + b * 64 + 32), _mm256_xor_si256(v_in1, v_ks1));
     }
+
+    echo6_wipe(blk, sizeof(blk));
+    echo6_wipe(ks, sizeof(ks));
 }
 #endif
 
@@ -221,6 +224,8 @@ ECHO6_API void echo6_xor_stream(
     uint8_t *out,
     size_t len
 ) {
+    if (len == 0) return;
+
     uint32_t key_words[8];
     uint32_t scratch_state[16];
     uint8_t keystream[ECHO6_BLOCK_SIZE];
@@ -256,12 +261,8 @@ ECHO6_API void echo6_xor_stream(
         counter++;
     }
 
-    //* Single cleanup at end of stream */
+    /* Single cleanup at end of stream */
     echo6_wipe(key_words, sizeof(key_words));
     echo6_wipe(scratch_state, sizeof(scratch_state));
     echo6_wipe(keystream, sizeof(keystream));
 }
-
-
-
-

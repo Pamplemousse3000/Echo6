@@ -11,6 +11,8 @@ extern "C" {
 #define ECHO6_TAG_SIZE        32   /* 256 bits (HMAC-SHA256) */
 #define ECHO6_MIN_PASS_LEN    12   /* Minimum password length enforced in the core */
 #define ECHO6_DEFAULT_ITERS   200000
+#define ECHO6_MIN_ITERS       10000
+#define ECHO6_MAX_ITERS       5000000
 
 /* ECHO6 v1 binary container format:
  * [0..5]       : Magic "ECHO6\x01" (6 bytes)
@@ -21,7 +23,7 @@ extern "C" {
  * [34+N..65+N] : HMAC-SHA256 tag (32 bytes)
  */
 #define ECHO6_HEADER_SIZE     34
-#define ECHO6_OVERHEAD        (ECHO6_HEADER_SIZE + ECHO6_TAG_SIZE) /* 66 octets */
+#define ECHO6_OVERHEAD        (ECHO6_HEADER_SIZE + ECHO6_TAG_SIZE) /* 66 bytes */
 
 /* Explicit return codes */
 #define ECHO6_OK              0
@@ -31,9 +33,10 @@ extern "C" {
 #define ECHO6_ERR_AUTH_FAILED -4
 #define ECHO6_ERR_RNG_FAILED  -5
 
+/* Note: Session/key mode uses a 64-bit random nonce; rotate master keys every <= 2^20 (1M) messages to keep collision probability < 10^-7. */
 #define ECHO6_MASTER_KEY_SIZE 64   /* 512 bits: 32B encryption + 32B HMAC */
 #define ECHO6_KEY_HEADER_SIZE 14   /* Magic "ECHO6K\x01" (6B) + Nonce (8B) */
-#define ECHO6_KEY_OVERHEAD    (ECHO6_KEY_HEADER_SIZE + ECHO6_TAG_SIZE) /* 46 octets */
+#define ECHO6_KEY_OVERHEAD    (ECHO6_KEY_HEADER_SIZE + ECHO6_TAG_SIZE) /* 46 bytes */
 
 
 /**

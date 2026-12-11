@@ -294,19 +294,21 @@ static void sha256_transform_shani(uint32_t state[8], const uint8_t block[64]) {
 }
 #endif
 
-/* Runtime dispatcher: queries hardware CPUID (EAX=7, ECX=0, EBX bit 29) for SHA-NI */
+/* Runtime dispatcher: queries hardware CPUID (EAX=7, ECX=0, EBX bit 29) for SHA-NI (thread-safe) */
 static void sha256_transform(sha256_ctx *ctx, const uint8_t block[64]) {
 #ifdef ECHO6_CAN_SHANI
     static int has_shani = -1;
-    if (__builtin_expect(has_shani < 0, 0)) {
+    int cached = __atomic_load_n(&has_shani, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(cached < 0, 0)) {
         unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
         if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
-            has_shani = ((ebx >> 29) & 1) ? 1 : 0;
+            cached = ((ebx >> 29) & 1) ? 1 : 0;
         } else {
-            has_shani = 0;
+            cached = 0;
         }
+        __atomic_store_n(&has_shani, cached, __ATOMIC_RELEASE);
     }
-    if (has_shani) {
+    if (cached) {
         sha256_transform_shani(ctx->state, block);
         return;
     }
@@ -536,6 +538,10 @@ ECHO6_API int echo6_encrypt_password(
         iterations = ECHO6_DEFAULT_ITERS;
     }
 
+    if (iterations < ECHO6_MIN_ITERS || iterations > ECHO6_MAX_ITERS) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
+
     uint8_t salt[ECHO6_SALT_SIZE];
     uint8_t nonce[ECHO6_NONCE_SIZE];
 
@@ -601,7 +607,7 @@ ECHO6_API int echo6_decrypt_password(
                           ((uint32_t)in[8] << 16) |
                           ((uint32_t)in[9] << 24);
 
-    if (iterations < 10000) {
+    if (iterations < ECHO6_MIN_ITERS || iterations > ECHO6_MAX_ITERS) {
         return ECHO6_ERR_BAD_FORMAT;
     }
 
@@ -661,6 +667,10 @@ ECHO6_API int echo6_derive_key(
 
     if (iterations == 0) {
         iterations = ECHO6_DEFAULT_ITERS;
+    }
+
+    if (iterations < ECHO6_MIN_ITERS || iterations > ECHO6_MAX_ITERS) {
+        return ECHO6_ERR_INVALID_ARG;
     }
 
     uint8_t local_salt[ECHO6_SALT_SIZE];

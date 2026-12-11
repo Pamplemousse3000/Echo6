@@ -4,26 +4,27 @@
 
 Built around a **512-bit ARX (Add-Rotate-Xor) state matrix** inspired by the Salsa20/ChaCha20 family, ECHO 6 combines raw multi-gigabyte throughput with strict defensive engineering: constant-time verification, anti-timing-oracle decryption, per-chunk streaming file authentication, and explicit RAM zeroization.
 
+> **Project Status (v1.3.3 — Feature-Complete):** ECHO 6 has reached architectural maturity and is now in maintenance mode (security patches and minor fixes only). Next-generation cryptographic research (unified sponge/duplex permutations, Argon2id, and extended nonces) continues in ECHO 7 and ECHO 8.
+
 > **Open Call for Security Research & Feedback:** Everyone is warmly encouraged to inspect the source code, test the implementation, hunt for potential cryptographic or memory vulnerabilities, and open Issues or Pull Requests. Any feedback, benchmark, or security review is welcome to help improve ECHO 6 and pave the way for future iterations (ECHO 7+).
 
 > **Security Disclaimer:** ECHO 6 is an experimental cryptographic engineering and research project. While it implements modern defensive primitives (Encrypt-then-MAC, constant-time comparisons, CSPRNG nonces/salts, and memory wiping), its custom core constants and framing have not undergone formal multi-year public cryptanalysis. For regulated or mission-critical production workloads, prefer standardized algorithms such as **AES-256-GCM** or **ChaCha20-Poly1305** via `libsodium` or OpenSSL.
 
 ---
 
-
 ## Key Features
 
-* **512-bit ARX Core (`echo6.c`)**: 4×4 matrix of 32-bit words, 20 rounds (10 column rounds + 10 diagonal rounds), feed-forward state addition, and domain-separated `"ECHO-512-V2-CORE"` initialization constants.
-* **AVX2 8-Block Parallel Pipeline**: Processes 512 bytes per loop iteration using 256-bit SIMD registers, with automatic scalar fallback for ARM/non-AVX2 targets.
-* **Full AEAD Security (`echo6_aead.c`)**:
-  * **Hardware SHA-NI Acceleration**: Runtime CPUID detection (`EAX=7, EBX[29]`) offloads SHA-256 and PBKDF2 to dedicated silicon instructions when available, with automatic scalar fallback.
-  * **Encrypt-then-MAC** using standalone SHA-256 and HMAC-SHA256.
-  * **Key Separation**: 512-bit master key split into independent 256-bit encryption and 256-bit authentication keys.
-  * **Anti-Oracle Design**: Full ciphertext decryption precedes constant-time tag comparison (`echo6_ct_memcmp`), wiping output buffers immediately on authentication failure.
-  * **Session API**: Derive the master key once (`echo6_derive_key`) and encrypt/decrypt high-frequency packets without repeating PBKDF2 overhead.
-* **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts multi-gigabyte files using ~2 MB of RAM via 1 MB chunks, supporting both password-derived keys (`echo6_encrypt_file`) and direct 512-bit Post-Quantum / session keys (`echo6_encrypt_file_key`), with per-chunk HMAC-SHA256 authentication and OS-level same-file overwrite protection.
-* **Zero-Dependency Python Wrapper (`bindings/python/echo6.py`)**: Direct `ctypes` Zero-Copy interface with explicit key wiping (`wipe_key`).
-* **Post-Quantum LWE Key Encapsulation (`echo6_pq.c`)**: Zero-dependency matrix Learning With Errors (640×640, $q = 2^{16}$) key exchange accelerated by ECHO 6 AVX2 matrix expansion, featuring constant-time **Fujisaki-Okamoto CCA2 implicit rejection** to establish 512-bit session keys without ever transmitting a password.
+- **512-bit ARX Core (`echo6.c`)**: 4×4 matrix of 32-bit words, 20 rounds (10 column rounds + 10 diagonal rounds), feed-forward state addition, and domain-separated `"ECHO-512-V2-CORE"` initialization constants.
+- **AVX2 8-Block Parallel Pipeline**: Processes 512 bytes per loop iteration using 256-bit SIMD registers, with automatic scalar fallback for ARM/non-AVX2 targets.
+- **Full AEAD Security (`echo6_aead.c`)**:
+  - **Hardware SHA-NI Acceleration**: Runtime CPUID detection (`EAX=7, EBX[29]`) offloads SHA-256 and PBKDF2 to dedicated instructions when available, with automatic scalar fallback. The SHA-NI implementation is compiled in an isolated translation unit or compilation configuration with AVX disabled (`-mno-avx`) to avoid unintended AVX/SSE transition penalties.
+  - **Encrypt-then-MAC** using standalone SHA-256 and HMAC-SHA256.
+  - **Key Separation**: 512-bit master key split into independent 256-bit encryption and 256-bit authentication keys.
+  - **Anti-Oracle Design**: Constant-time tag comparison (`echo6_ct_memcmp`) and output-buffer wiping on authentication failure.
+  - **Session API**: Derive the master key once (`echo6_derive_key`) and encrypt/decrypt high-frequency packets without repeating PBKDF2 overhead (enforces strict PBKDF2 bounds of 10,000 to 5,000,000 iterations to prevent CPU DoS; rotate session keys every ≤ 1M messages due to 64-bit random nonces).
+- **Anti-Truncation File Streaming (`echo6_file.c`)**: Encrypts large files using approximately 2 MB of RAM and 1 MB chunks, supporting password-derived keys (`echo6_encrypt_file`) and direct 512-bit session keys (`echo6_encrypt_file_key`), with per-chunk HMAC-SHA256 authentication. Output is written to a uniquely named temporary file created with exclusive, owner-only permissions (`0600` on POSIX) and verified at stream closure (`fclose`) before being committed via platform-specific atomic filesystem operations (`MoveFileExA` / `link`), preventing accidental destination overwrites, partial output exposure, and TOCTOU hazards.
+- **Zero-Dependency Python Wrapper (`echo6.py`)**: Direct `ctypes` interface with explicit key wiping (`wipe_key`) and installable Python package support through `pip`.
+- **Post-Quantum LWE Key Encapsulation (`echo6_pq.c`)**: Experimental zero-dependency Learning With Errors (LWE) key encapsulation implementation, using a 640×640 matrix over $q = 2^{16}$, AVX2-assisted matrix expansion, and Fujisaki–Okamoto-style CCA transformation. This experimental construction is intended for research and requires independent cryptographic review before being relied upon for post-quantum security.
 
 ---
 
@@ -43,6 +44,7 @@ Measured on a single CPU core (Windows x86_64, `gcc -O3 -march=native`):
 | **Post-Quantum Keypair Gen (`echo6_pq`)** | **~816 keypairs/sec** | **1.225 ms** |
 | **Post-Quantum Encapsulation (`echo6_pq`)** | **~1,670 encaps/sec** | **0.599 ms** |
 | **Post-Quantum Decapsulation (`echo6_pq`)** | **~1,833 decaps/sec** | **0.545 ms** |
+
 ---
 
 ## Project Structure
@@ -61,9 +63,7 @@ Echo6/
 │       ├── echo6_file.c
 │       └── echo6_pq.c
 ├── bindings/
-│   ├── __init__.py
 │   └── python/
-│       ├── __init__.py
 │       └── echo6.py         # Zero-copy ctypes wrapper + PQ KEM
 ├── tests/
 │   ├── c/
@@ -76,18 +76,52 @@ Echo6/
 │       ├── test_session.py  # Session key derivation & high-rate benchmark
 │       ├── test_file.py     # Streaming file & anti-overwrite tests
 │       └── test_pq.py       # Post-Quantum key exchange & CCA2 rejection tests
+├── pyproject.toml           # Python package metadata and pip installation
 ├── build.ps1                # Windows build script (MinGW-w64 GCC)
 ├── Makefile                 # Linux / macOS build script
 ├── LICENSE                  # Dual License (GNU AGPLv3 + Commercial)
+├── SECURITY.md              # Vulnerability disclosure & security policy
 └── README.md
 ```
 
 ---
 
+## System-Wide Installation
+
+ECHO 6 can be installed system-wide as a native C library and as a Python package.
+
+### Windows (PowerShell + MinGW-w64)
+
+From the project root:
+
+```powershell
+.\build.ps1 -InstallC
+pip install .
+```
+
+The first command builds and installs the native ECHO 6 headers and libraries into the configured MinGW-w64 installation directories. The second installs the Python `echo6` package.
+
+Ensure the MinGW-w64 compiler and its library directories are available in your environment.
+
+### Linux / macOS
+
+From the project root:
+
+```bash
+sudo make install
+make install-python
+```
+
+The native installation places the headers and shared library in the configured system directories, typically under `/usr/local`. The Python installation installs the package into the active Python environment.
+
+For isolated Python environments, activate the intended virtual environment before running `make install-python`.
+
+---
 
 ## Build & Run
 
 ### Windows (PowerShell + MinGW-w64 GCC)
+
 ```powershell
 .\build.ps1
 
@@ -104,6 +138,7 @@ python tests/python/test_pq.py
 ```
 
 ### Linux / macOS
+
 ```bash
 make test
 ```
@@ -113,7 +148,7 @@ make test
 ## Python Quickstart
 
 ```python
-from bindings.python.echo6 import Echo6
+from echo6 import Echo6
 
 engine = Echo6()
 password = "MyStrongMasterPassword_2026!"
@@ -153,6 +188,50 @@ finally:
 
 ---
 
+## C Quickstart
+
+After installing ECHO 6 system-wide, include its public headers directly:
+
+```c
+#include <stdio.h>
+#include <echo6.h>
+#include <echo6_aead.h>
+#include <echo6_file.h>
+
+int main(void)
+{
+    const char *password = "MyStrongMasterPassword_2026!";
+
+    /* 1. Encrypt a file using 200,000 PBKDF2 iterations (0 = default) */
+    int res = echo6_encrypt_file(password, 0, "document.pdf", "document.echo6");
+    if (res != ECHO6_OK) {
+        fprintf(stderr, "Encryption failed (error code %d)\n", res);
+        return 1;
+    }
+    printf("[OK] Encrypted to document.echo6\n");
+
+    /* 2. Decrypt and verify integrity (fails if tampered or destination exists) */
+    res = echo6_decrypt_file(password, "document.echo6", "document_restored.pdf");
+    if (res != ECHO6_OK) {
+        fprintf(stderr, "Decryption failed (error code %d)\n", res);
+        return 1;
+    }
+    printf("[OK] Decrypted and verified: document_restored.pdf\n");
+
+    return 0;
+}
+```
+
+Compile and link against the installed library:
+
+```bash
+gcc -O3 app.c -lecho6 -o app
+```
+
+On systems where ECHO 6 is installed outside the default compiler search paths, specify the appropriate include and library directories using `-I` and `-L`.
+
+---
+
 ## Known Answer Tests (KAT)
 
 Official 512-bit (64-byte) reference outputs for `echo6_block`:
@@ -166,13 +245,14 @@ Official 512-bit (64-byte) reference outputs for `echo6_block`:
 
 ---
 
-## Language Bindings Roadmap
+## Supported Languages & Evolution
 
-* [x] **C99 / C11 Core (`libecho6`)** — Native AVX2 engine & streaming
-* [x] **Python (`ctypes` Zero-Copy)** — Scripting & backend integration
-* [ ] **C++ (RAII Wrapper)** — Native zero-overhead desktop & embedded integration
-* [ ] **Rust (Safe FFI Crate)** — Systems programming & memory-safe bindings
-* [ ] **Go (`cgo`) / C# (`P/Invoke`)** — Cloud services & Windows ecosystem
+* [x] **C99 / C11 Core (`libecho6`)** — Native AVX2 engine, SHA-NI acceleration, streaming file API, and system-wide linking (`-lecho6`)
+* [x] **Python (`ctypes` Zero-Copy)** — Native integration, session API, and ready-to-use `pip install .` packaging
+
+> **Future Architecture (`ECHO 7+`)**: ECHO 6 (`v1.3.3`) is now feature-complete and enters maintenance mode. Additional language bindings (C++, Rust, Go, C#) and next-generation cryptographic primitives (unified duplex permutations, Argon2id KDF, and 128-bit nonces) are reserved for **ECHO 7** and **ECHO 8**.
+
+---
 
 ## License & Commercial Use
 

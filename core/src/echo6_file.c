@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
 
 #ifdef _WIN32
   #include <windows.h>
@@ -54,6 +55,22 @@ static int destination_exists(const char *path) {
     return 0;
 }
 
+/* Opens a temporary file exclusively with restrictive owner-only permissions (0600 on POSIX) */
+static FILE *open_exclusive_temp(const char *temp_path) {
+#ifdef _WIN32
+    return fopen(temp_path, "wbx");
+#else
+    int fd = open(temp_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        unlink(temp_path);
+    }
+    return f;
+#endif
+}
+
 /* Atomically publishes temp_path to final_path without ever overwriting an existing destination (TOCTOU-safe) */
 static int atomic_publish_file(const char *temp_path, const char *final_path) {
 #ifdef _WIN32
@@ -79,6 +96,32 @@ static int file_random_bytes(uint8_t *buf, size_t len) {
     fclose(f);
     return (r == len) ? 0 : -1;
 #endif
+}
+
+/* Creates an exclusive temporary file with a 64-bit random suffix (<output_path>.tmp.<16hex>) */
+static int open_unique_temp_file(const char *output_path, char *temp_path, size_t temp_path_size, FILE **out_fp) {
+    uint8_t rnd[8];
+    if (file_random_bytes(rnd, sizeof(rnd)) != 0) {
+        return ECHO6_ERR_RNG_FAILED;
+    }
+
+    char hex[17];
+    for (int i = 0; i < 8; i++) {
+        snprintf(hex + (i * 2), 3, "%02x", rnd[i]);
+    }
+    hex[16] = '\0';
+
+    if (snprintf(temp_path, temp_path_size, "%s.tmp.%s", output_path, hex) >= (int)temp_path_size) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
+
+    FILE *fp = open_exclusive_temp(temp_path);
+    if (!fp) {
+        return ECHO6_ERR_IO_FAILED;
+    }
+
+    *out_fp = fp;
+    return ECHO6_OK;
 }
 
 static void store64_le(uint8_t dst[8], uint64_t v) {
@@ -128,31 +171,30 @@ ECHO6_API int echo6_encrypt_file(
     const char *output_path
 ) {
     if (!password || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
-	if (is_same_physical_file(input_path, output_path)) {
+    if (is_same_physical_file(input_path, output_path)) {
         return ECHO6_ERR_INVALID_ARG;
     }
-	if (destination_exists(output_path)) {
-		return ECHO6_ERR_INVALID_ARG;
-	}
+    if (destination_exists(output_path)) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
     size_t pass_len = strlen(password);
     if (pass_len < ECHO6_MIN_PASS_LEN) return ECHO6_ERR_WEAK_PASS;
     if (iterations == 0) iterations = ECHO6_DEFAULT_ITERS;
+
+    if (iterations < ECHO6_MIN_ITERS || iterations > ECHO6_MAX_ITERS) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
 
     FILE *fin = fopen(input_path, "rb");
     if (!fin) return ECHO6_ERR_IO_FAILED;
 
     char temp_path[4096];
-	if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", output_path) >= (int)sizeof(temp_path)) {
-		fclose(fin);
-		return ECHO6_ERR_INVALID_ARG;
-	}
-
-	FILE *fout = fopen(temp_path, "wbx");
-	if (!fout) {
+    FILE *fout = NULL;
+    int tmp_err = open_unique_temp_file(output_path, temp_path, sizeof(temp_path), &fout);
+    if (tmp_err != ECHO6_OK) {
         fclose(fin);
-        return ECHO6_ERR_IO_FAILED;
+        return tmp_err;
     }
-
 
     uint8_t salt[ECHO6_SALT_SIZE], nonce[ECHO6_NONCE_SIZE];
     if (file_random_bytes(salt, sizeof(salt)) != 0 ||
@@ -238,7 +280,9 @@ ECHO6_API int echo6_encrypt_file(
     echo6_wipe(master_key, sizeof(master_key));
     free(in_buf); free(out_buf); free(mac_buf);
     fclose(fin);
-    fclose(fout);
+    if (fclose(fout) != 0 && status == ECHO6_OK) {
+        status = ECHO6_ERR_IO_FAILED;
+    }
 
     if (status != ECHO6_OK) {
         remove(temp_path);
@@ -246,9 +290,9 @@ ECHO6_API int echo6_encrypt_file(
     }
 
     if (atomic_publish_file(temp_path, output_path) != 0) {
-		remove(temp_path);
-		return ECHO6_ERR_IO_FAILED;
-	}
+        remove(temp_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
     return ECHO6_OK;
 }
 
@@ -258,12 +302,12 @@ ECHO6_API int echo6_decrypt_file(
     const char *output_path
 ) {
     if (!password || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
-	if (is_same_physical_file(input_path, output_path)) {
+    if (is_same_physical_file(input_path, output_path)) {
         return ECHO6_ERR_INVALID_ARG;
     }
-	if (destination_exists(output_path)) {
-		return ECHO6_ERR_INVALID_ARG;
-	}
+    if (destination_exists(output_path)) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
     size_t pass_len = strlen(password);
     if (pass_len < ECHO6_MIN_PASS_LEN) return ECHO6_ERR_WEAK_PASS;
 
@@ -278,7 +322,7 @@ ECHO6_API int echo6_decrypt_file(
     }
 
     uint32_t iterations = load32_le_f(header + 6);
-    if (iterations < 10000) {
+    if (iterations < ECHO6_MIN_ITERS || iterations > ECHO6_MAX_ITERS) {
         fclose(fin);
         return ECHO6_ERR_BAD_FORMAT;
     }
@@ -287,15 +331,11 @@ ECHO6_API int echo6_decrypt_file(
     const uint8_t *nonce = header + 26;
 
     char temp_path[4096];
-	if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", output_path) >= (int)sizeof(temp_path)) {
-		fclose(fin);
-		return ECHO6_ERR_INVALID_ARG;
-	}
-
-	FILE *fout = fopen(temp_path, "wbx");
-	if (!fout) {
+    FILE *fout = NULL;
+    int tmp_err = open_unique_temp_file(output_path, temp_path, sizeof(temp_path), &fout);
+    if (tmp_err != ECHO6_OK) {
         fclose(fin);
-        return ECHO6_ERR_IO_FAILED;
+        return tmp_err;
     }
 
     uint8_t master_key[64];
@@ -376,7 +416,9 @@ ECHO6_API int echo6_decrypt_file(
     echo6_wipe(master_key, sizeof(master_key));
     free(in_buf); free(out_buf); free(mac_buf);
     fclose(fin);
-    fclose(fout);
+    if (fclose(fout) != 0 && status == ECHO6_OK) {
+        status = ECHO6_ERR_IO_FAILED;
+    }
 
     if (status != ECHO6_OK) {
         remove(temp_path);
@@ -384,9 +426,9 @@ ECHO6_API int echo6_decrypt_file(
     }
 
     if (atomic_publish_file(temp_path, output_path) != 0) {
-		remove(temp_path);
-		return ECHO6_ERR_IO_FAILED;
-	}
+        remove(temp_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
     return ECHO6_OK;
 }
 
@@ -399,9 +441,9 @@ ECHO6_API int echo6_encrypt_file_key(
 ) {
     if (!master_key || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
     if (is_same_physical_file(input_path, output_path)) return ECHO6_ERR_INVALID_ARG;
-	if (destination_exists(output_path)) {
-		return ECHO6_ERR_INVALID_ARG;
-	}
+    if (destination_exists(output_path)) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
 
     uint8_t base_nonce[ECHO6_NONCE_SIZE];
     if (file_random_bytes(base_nonce, sizeof(base_nonce)) != 0) {
@@ -412,15 +454,11 @@ ECHO6_API int echo6_encrypt_file_key(
     if (!fin) return ECHO6_ERR_IO_FAILED;
 
     char temp_path[4096];
-	if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", output_path) >= (int)sizeof(temp_path)) {
-		fclose(fin);
-		return ECHO6_ERR_INVALID_ARG;
-	}
-
-	FILE *fout = fopen(temp_path, "wbx");
-	if (!fout) {
+    FILE *fout = NULL;
+    int tmp_err = open_unique_temp_file(output_path, temp_path, sizeof(temp_path), &fout);
+    if (tmp_err != ECHO6_OK) {
         fclose(fin);
-        return ECHO6_ERR_IO_FAILED;
+        return tmp_err;
     }
 
     /* 34-byte header matching ECHO6_HEADER_SIZE: magic (8B) || zeroed KDF field (18B) || nonce (8B) */
@@ -499,7 +537,9 @@ ECHO6_API int echo6_encrypt_file_key(
     free(out_buf);
     free(mac_buf);
     fclose(fin);
-    fclose(fout);
+    if (fclose(fout) != 0 && status == ECHO6_OK) {
+        status = ECHO6_ERR_IO_FAILED;
+    }
 
     if (status != ECHO6_OK) {
         remove(temp_path);
@@ -507,9 +547,9 @@ ECHO6_API int echo6_encrypt_file_key(
     }
 
     if (atomic_publish_file(temp_path, output_path) != 0) {
-		remove(temp_path);
-		return ECHO6_ERR_IO_FAILED;
-	}
+        remove(temp_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
     return ECHO6_OK;
 }
 
@@ -520,9 +560,9 @@ ECHO6_API int echo6_decrypt_file_key(
 ) {
     if (!master_key || !input_path || !output_path) return ECHO6_ERR_INVALID_ARG;
     if (is_same_physical_file(input_path, output_path)) return ECHO6_ERR_INVALID_ARG;
-	if (destination_exists(output_path)) {
-		return ECHO6_ERR_INVALID_ARG;
-	}
+    if (destination_exists(output_path)) {
+        return ECHO6_ERR_INVALID_ARG;
+    }
 
     FILE *fin = fopen(input_path, "rb");
     if (!fin) return ECHO6_ERR_IO_FAILED;
@@ -539,15 +579,11 @@ ECHO6_API int echo6_decrypt_file_key(
     const uint8_t *mac_key    = master_key + 32;
 
     char temp_path[4096];
-	if (snprintf(temp_path, sizeof(temp_path), "%s.tmp", output_path) >= (int)sizeof(temp_path)) {
-		fclose(fin);
-		return ECHO6_ERR_INVALID_ARG;
-	}
-
-	FILE *fout = fopen(temp_path, "wbx");
-	if (!fout) {
+    FILE *fout = NULL;
+    int tmp_err = open_unique_temp_file(output_path, temp_path, sizeof(temp_path), &fout);
+    if (tmp_err != ECHO6_OK) {
         fclose(fin);
-        return ECHO6_ERR_IO_FAILED;
+        return tmp_err;
     }
 
     uint8_t *in_buf  = (uint8_t *)malloc(ECHO6_FILE_CHUNK_SIZE);
@@ -630,16 +666,18 @@ ECHO6_API int echo6_decrypt_file_key(
     free(out_buf);
     free(mac_buf);
     fclose(fin);
-    fclose(fout);
+    if (fclose(fout) != 0 && status == ECHO6_OK) {
+        status = ECHO6_ERR_IO_FAILED;
+    }
 
     if (status != ECHO6_OK) {
-		remove(temp_path);
-		return status;
-	}
+        remove(temp_path);
+        return status;
+    }
 
-	if (atomic_publish_file(temp_path, output_path) != 0) {
-		remove(temp_path);
-		return ECHO6_ERR_IO_FAILED;
-	}
-	return ECHO6_OK;
+    if (atomic_publish_file(temp_path, output_path) != 0) {
+        remove(temp_path);
+        return ECHO6_ERR_IO_FAILED;
+    }
+    return ECHO6_OK;
 }

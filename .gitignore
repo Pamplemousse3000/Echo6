@@ -1,4 +1,4 @@
-# Binaires et dossiers de compilation
+# Binaries and build folders
 build/
 *.dll
 *.so
@@ -9,18 +9,24 @@ build/
 *.a
 *.lib
 
-# Python
+# Python packaging & environments
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+dist/
 .venv/
 venv/
 
-# Fichiers de test temporaires
+# Temporary test files
 *.echo6
+*.tmp
+*.tmp.*
 test_*.bin
+pq_test_*.bin
+third_party_important.txt
 
-# Editeurs / OS
+# Editors / OS
 .vscode/
 .idea/
 .DS_Store
